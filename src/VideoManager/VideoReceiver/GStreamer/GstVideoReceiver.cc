@@ -14,6 +14,7 @@
 
 #include "GStreamerHelpers.h"
 #include "GstSourceFactory.h"
+#include "GstVideoFrameIdentity.h"
 #include "QGCLoggingCategory.h"
 #include "QGCQVideoSinkController.h"
 
@@ -1084,6 +1085,10 @@ void GstVideoReceiver::_logDecodebin3SelectedCodec(GstElement *decodebin3)
 void GstVideoReceiver::_onNewDecoderPad(GstPad *pad)
 {
     qCDebug(GstVideoReceiverLog) << "_onNewDecoderPad" << _uri;
+
+    if (GstQgc::seiDiagnosticsEnabled()) {
+        GstQgc::probeFrameIdentity(pad, "decoder");
+    }
 
     GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-new-decoder-pad");
 

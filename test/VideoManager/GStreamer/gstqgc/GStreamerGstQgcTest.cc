@@ -13,6 +13,7 @@
 #include "GstHwPathTelemetry.h"
 #include "GstHwVideoBufferFactory.h"
 #include "GstSourceFactory.h"
+#include "GstVideoFrameIdentity.h"
 #include "HwBuffers/dmabuf/GstDmaDrmCaps.h"
 #include "QGCQVideoSinkController.h"
 #include "gstqgc/GstQgcAllocation.h"
@@ -278,6 +279,41 @@ void GStreamerTest::_testAppsinkPtsAndColorimetry()
 
     gst_element_set_state(pipeline, GST_STATE_NULL);
     gst_object_unref(pipeline);
+}
+
+void GStreamerTest::_testReadSeiFrameIdentity()
+{
+#if GST_CHECK_VERSION(1, 22, 0)
+    GstBuffer* buffer = gst_buffer_new();
+    QVERIFY(buffer);
+    const auto cleanup = qScopeGuard([buffer] { gst_buffer_unref(buffer); });
+    QVERIFY(!GstQgc::readFrameIdentity(buffer));
+
+    guint8 otherUuid[16]{};
+    guint8 appUuid[] = {0xe3, 0x77, 0xdc, 0x86, 0xa0, 0xc4, 0x44, 0xf3, 0xb5, 0xbb, 0xe1, 0x9c, 0x2a, 0xf2, 0xfe, 0x24};
+    guint8 payload[] = {1, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0, 0, 0, 0, 0, 0, 1, 2};
+    QVERIFY(gst_buffer_add_video_sei_user_data_unregistered_meta(buffer, otherUuid, payload, sizeof(payload)));
+    QVERIFY(!GstQgc::readFrameIdentity(buffer));
+
+    auto* meta = gst_buffer_add_video_sei_user_data_unregistered_meta(buffer, appUuid, payload, sizeof(payload));
+    QVERIFY(meta);
+    const auto identity = GstQgc::readFrameIdentity(buffer);
+    QVERIFY(identity.has_value());
+    QCOMPARE(identity->runId, quint64{0xfedcba9876543210});
+    QCOMPARE(identity->frameId, quint64{258});
+
+    meta->data[0] = 2;
+    QVERIFY(!GstQgc::readFrameIdentity(buffer));
+    meta->data[0] = 1;
+    --meta->size;
+    QVERIFY(!GstQgc::readFrameIdentity(buffer));
+    ++meta->size;
+
+    QVERIFY(gst_buffer_add_video_sei_user_data_unregistered_meta(buffer, appUuid, payload, sizeof(payload)));
+    QVERIFY(!GstQgc::readFrameIdentity(buffer));
+#else
+    QSKIP("GStreamer SDK predates video SEI metadata");
+#endif
 }
 
 void GStreamerTest::_testQgcVideoSinkBinGpuZeroCopyProperty()

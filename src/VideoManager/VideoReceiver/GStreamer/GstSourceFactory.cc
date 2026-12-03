@@ -6,6 +6,7 @@
 #include <gst/rtsp/gstrtsptransport.h>
 
 #include "GStreamerHelpers.h"
+#include "GstVideoFrameIdentity.h"
 #include "QGCLoggingCategory.h"
 
 QGC_LOGGING_CATEGORY(GstSourceFactoryLog, "Video.GStreamer.GstSourceFactory")
@@ -16,7 +17,7 @@ constexpr guint64 kRtspTcpTimeoutUs = G_GUINT64_CONSTANT(5000000);
 constexpr int kRtspRetry = 3;
 constexpr int kUdpBufferSizeBytes = 8 * 1024 * 1024;
 
-void configureH26xParser(GstElement* element)
+void configureH26xParser(GstElement* element, bool udpH264 = false)
 {
     GstElementFactory* factory = gst_element_get_factory(element);
     if (!factory) {
@@ -30,12 +31,21 @@ void configureH26xParser(GstElement* element)
         // the camera to resend its startup-only VPS/SPS/PPS or SPS/PPS.
         g_object_set(element, "config-interval", -1, nullptr);
     }
+    if (udpH264 && (g_strcmp0(factoryName, "h264parse") == 0)) {
+        g_object_set(element, "disable-passthrough", TRUE, nullptr);
+        if (GstQgc::seiDiagnosticsEnabled()) {
+            if (GstPad* pad = gst_element_get_static_pad(element, "src")) {
+                GstQgc::probeFrameIdentity(pad, "h264parse");
+                gst_object_unref(pad);
+            }
+        }
+    }
 }
 
 void configureAutopluggedParser([[maybe_unused]] GstBin* bin, [[maybe_unused]] GstBin* subBin, GstElement* element,
-                                [[maybe_unused]] gpointer data)
+                                gpointer data)
 {
-    configureH26xParser(element);
+    configureH26xParser(element, GPOINTER_TO_INT(data) != 0);
 }
 
 // Older Linux/system GStreamer needs an autoplug-query caps filter to keep parsebin on byte-stream output.
@@ -578,7 +588,8 @@ GstElement* create(const QString& uri, const Config& config)
         } else {
             // parsebin creates the codec parser only after it sees the stream caps. Configure that
             // parser as soon as it is autoplugged, before the pipeline reaches PLAYING.
-            (void) g_signal_connect(parser, "deep-element-added", G_CALLBACK(configureAutopluggedParser), nullptr);
+            (void) g_signal_connect(parser, "deep-element-added", G_CALLBACK(configureAutopluggedParser),
+                                    GINT_TO_POINTER(isUdpH264));
         }
 
         // Older Linux/system GStreamer misnegotiates parser->decoder caps; force avc/hvc1 there only.

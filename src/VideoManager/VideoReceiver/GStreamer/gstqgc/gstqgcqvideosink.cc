@@ -2,6 +2,7 @@
 
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
+#include <QtGui/QPainter>
 #include <QtMultimedia/QVideoFrame>
 #include <QtMultimedia/QVideoFrameFormat>
 #include <QtMultimedia/QVideoSink>
@@ -10,6 +11,7 @@
 
 #include "GStreamerFrameMap.h"
 #include "GstQgcAllocation.h"
+#include "GstVideoFrameIdentity.h"
 #include "HwBuffers/dmabuf/GstDmaDrmCaps.h"
 #include "QGCLoggingCategory.h"
 #include "gstqgcelements.h"
@@ -68,15 +70,57 @@ QPointer<QVideoSink> snapshot_sink(GstQgcQVideoSink* self, HwVideoBufferContext*
     return out;
 }
 
+void drawFrameIdentity(QVideoFrame& frame, const std::optional<GstQgc::FrameIdentity>& identity)
+{
+    QImage image = frame.toImage();
+    if (image.isNull()) {
+        qCWarning(GstQgcQVideoSinkLog) << "Could not map video frame for SEI diagnostic overlay";
+        return;
+    }
+
+    const QString label = identity ? QStringLiteral("SEI: %1").arg(identity->frameId) : QStringLiteral("SEI: N/A");
+    // Leave room for the Fly View toolbar and slight cropping when the window is resized.
+    const int margin = qMax(2, image.height() / 10);
+    {
+        QPainter painter(&image);
+        QFont font = painter.font();
+        font.setBold(true);
+        font.setPixelSize(qMax(10, image.height() / 20));
+        painter.setFont(font);
+        const QFontMetrics metrics = painter.fontMetrics();
+        const int padding = qMax(2, metrics.height() / 6);
+        const int width = metrics.horizontalAdvance(label) + 2 * padding;
+        const QRect box(image.width() - margin - width, image.height() / 7, width, metrics.height() + 2 * padding);
+        painter.fillRect(box, QColor(0, 0, 0, 192));
+        painter.setPen(Qt::white);
+        painter.drawText(box, Qt::AlignCenter, label);
+    }
+
+    QVideoFrame annotated(image);
+    annotated.setStartTime(frame.startTime());
+    annotated.setEndTime(frame.endTime());
+    annotated.setRotation(frame.rotation());
+    annotated.setMirrored(frame.mirrored());
+    frame = std::move(annotated);
+}
+
 /// Re-checks `qvideosink` and posts the frame while holding GST_OBJECT_LOCK. The controller
 /// clears the property under the same lock (destroyed-handler/setVideoSink on the GUI thread),
 /// so the clear cannot interleave between the null-check and the event post; any event posted
 /// while the destroyed-handler blocks here is purged by ~QObject's removePostedEvents.
-void push_frame_queued(GstQgcQVideoSink* self, QVideoFrame&& frame)
+void push_frame_queued(GstQgcQVideoSink* self, QVideoFrame&& frame, std::optional<GstQgc::FrameIdentity> identity)
 {
     GST_OBJECT_LOCK(self);
     if (QVideoSink* sink = static_cast<QVideoSink*>(self->qvideosink)) {
-        QMetaObject::invokeMethod(sink, &QVideoSink::setVideoFrame, Qt::QueuedConnection, std::move(frame));
+        QMetaObject::invokeMethod(
+            sink,
+            [sink, frame = std::move(frame), identity]() mutable {
+                if (GstQgc::seiDiagnosticsEnabled()) {
+                    drawFrameIdentity(frame, identity);
+                }
+                sink->setVideoFrame(frame);
+            },
+            Qt::QueuedConnection);
     }
     GST_OBJECT_UNLOCK(self);
 }
@@ -293,6 +337,10 @@ static GstFlowReturn gst_qgc_q_video_sink_show_frame(GstVideoSink* vsink, GstBuf
     PrivState* p = priv_of(self);
 
     p->input_frames.fetch_add(1, std::memory_order_relaxed);
+    const auto identity = GstQgc::readFrameIdentity(buf);
+    if (GstQgc::seiDiagnosticsEnabled()) {
+        GstQgc::logFrameIdentity("show_frame", buf, identity);
+    }
 
     if (!g_atomic_int_get(&self->caps_valid)) {
         // Should never happen — GstBaseSink calls set_caps before show_frame.
@@ -390,7 +438,7 @@ static GstFlowReturn gst_qgc_q_video_sink_show_frame(GstVideoSink* vsink, GstBuf
     if (hasPts) {
         p->last_pts_ns.store(pts, std::memory_order_release);
     }
-    push_frame_queued(self, std::move(mapped.frame));
+    push_frame_queued(self, std::move(mapped.frame), identity);
     return GST_FLOW_OK;
 }
 
