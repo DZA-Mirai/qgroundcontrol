@@ -42,6 +42,10 @@
 #include "VideoManager.h"
 #include "qgc_version.h"
 
+#ifdef QGC_CV_MAVLINK_TEST
+#include "CvMavlinkTest.h"
+#endif
+
 #ifndef QGC_NO_SERIAL_LINK
 #include "SerialLink.h"
 #endif
@@ -305,6 +309,9 @@ void QGCApplication::_initForNormalAppBoot()
     FollowMe::instance()->init();
     QGCPositionManager::instance()->init();
     NTRIPManager::instance()->init();
+#ifdef QGC_CV_MAVLINK_TEST
+    CvMavlinkTest::init();
+#endif
     LinkManager::instance()->init();
     VideoManager::instance()->init(mainRootWindow());
 

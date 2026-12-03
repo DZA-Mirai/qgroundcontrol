@@ -46,10 +46,64 @@ CPMAddPackage(
 
 qgc_require_cpm_added(mavlink)
 
-add_dependencies(${CMAKE_PROJECT_NAME} mavlink)
+set(MAVLINK_XML_DIR "${mavlink_SOURCE_DIR}/message_definitions/v1.0")
+set(_mavlink_dialect "${QGC_MAVLINK_DIALECT}")
+set(_mavlink_include "${mavlink_BINARY_DIR}/include/mavlink")
+set(_mavlink_target mavlink)
+
+if(QGC_MAVLINK_DIALECT STREQUAL "all" AND QGC_MAVLINK_VERSION STREQUAL "2.0")
+    # mavgen resolves XML includes relative to the including file. Keep the pinned
+    # upstream definitions and the local dialect together in the build tree.
+    set(_mavlink_dialect qgc_cv_test)
+    set(_dialect_dir "${CMAKE_CURRENT_BINARY_DIR}/cv-test-dialect")
+    file(GLOB _upstream_xml CONFIGURE_DEPENDS "${MAVLINK_XML_DIR}/*.xml")
+    set(MAVLINK_XML_DIR "${_dialect_dir}/xml")
+    set(_dialect_xml "${MAVLINK_XML_DIR}/${_mavlink_dialect}.xml")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${_mavlink_dialect}.xml" "${_dialect_xml}" COPYONLY)
+    set(_mavlink_xml_files "${_dialect_xml}")
+    foreach(_xml IN LISTS _upstream_xml)
+        get_filename_component(_name "${_xml}" NAME)
+        configure_file("${_xml}" "${MAVLINK_XML_DIR}/${_name}" COPYONLY)
+        list(APPEND _mavlink_xml_files "${MAVLINK_XML_DIR}/${_name}")
+    endforeach()
+
+    # Reuse the generator and its dependencies supplied by the upstream mavlink target.
+    set(_mavgen ${CMAKE_COMMAND} -E env "PYTHONPATH=${mavlink_BINARY_DIR}/pip-dependencies"
+                "PYTHONHASHSEED=0" "$<TARGET_FILE:Python3::Interpreter>" -m pymavlink.tools.mavgen
+                --wire-protocol=2.0)
+    set(_mavgen_dependencies mavlink "${mavlink_BINARY_DIR}/include/mavlink/all/mavlink.h" ${_mavlink_xml_files})
+    set(_mavlink_target qgc_cv_mavlink_headers)
+    set(_mavlink_include "${_dialect_dir}/include/mavlink")
+    set(_mavlink_header "${_mavlink_include}/${_mavlink_dialect}/mavlink.h")
+    add_custom_command(
+        OUTPUT "${_mavlink_header}"
+        COMMAND ${_mavgen} --lang=C --output "${_mavlink_include}" "${_dialect_xml}"
+        DEPENDS ${_mavgen_dependencies}
+        WORKING_DIRECTORY "${mavlink_SOURCE_DIR}"
+        COMMENT "Generating MAVLink 2 C headers for qgc_cv_test"
+        VERBATIM
+    )
+    add_custom_target(${_mavlink_target} DEPENDS "${_mavlink_header}")
+
+    set(_python_dialect "${CMAKE_BINARY_DIR}/mavlink-python/${_mavlink_dialect}.py")
+    add_custom_command(
+        OUTPUT "${_python_dialect}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/mavlink-python"
+        COMMAND ${_mavgen} --lang=Python3 --output "${_python_dialect}" "${_dialect_xml}"
+        DEPENDS ${_mavgen_dependencies}
+        WORKING_DIRECTORY "${mavlink_SOURCE_DIR}"
+        COMMENT "Generating MAVLink 2 Python module for qgc_cv_test"
+        VERBATIM
+    )
+    add_custom_target(qgc_cv_mavlink_python DEPENDS "${_python_dialect}")
+
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE CvMavlinkTest.cc CvMavlinkTest.h)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE QGC_CV_MAVLINK_TEST)
+endif()
+
+add_dependencies(${CMAKE_PROJECT_NAME} ${_mavlink_target})
 target_include_directories(${CMAKE_PROJECT_NAME}
-                           PRIVATE ${mavlink_BINARY_DIR}/include/mavlink
-                                   ${mavlink_BINARY_DIR}/include/mavlink/${QGC_MAVLINK_DIALECT}
+                           PRIVATE "${_mavlink_include}" "${_mavlink_include}/${_mavlink_dialect}"
 )
 
 # Generate lightweight MAVLinkEnums.h (enum typedefs only, no message pack/unpack code)
@@ -60,9 +114,9 @@ set(MAVLINK_ENUMS_QML_CC "${CMAKE_BINARY_DIR}/MAVLinkEnumsQml.cc")
 set(MAVLINK_ENUMS_GENERATOR "${CMAKE_SOURCE_DIR}/tools/generators/mavlink_enums.py")
 add_custom_command(
     OUTPUT "${MAVLINK_ENUMS_H}" "${MAVLINK_ENUMS_QML_H}" "${MAVLINK_ENUMS_QML_CC}"
-    COMMAND Python3::Interpreter "${MAVLINK_ENUMS_GENERATOR}" "${mavlink_BINARY_DIR}/include/mavlink"
+    COMMAND Python3::Interpreter "${MAVLINK_ENUMS_GENERATOR}" "${_mavlink_include}"
             "${MAVLINK_ENUMS_H}" "${MAVLINK_ENUMS_QML_H}" "${MAVLINK_ENUMS_QML_CC}"
-    DEPENDS mavlink "${MAVLINK_ENUMS_GENERATOR}"
+    DEPENDS ${_mavlink_target} ${_mavlink_header} "${MAVLINK_ENUMS_GENERATOR}"
     COMMENT "Generating MAVLinkEnums.h + MAVLinkEnumsQml.{h,cc}"
     VERBATIM
 )
@@ -83,12 +137,11 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE "${MAVLINK_ENUMS_QML_H}" "${MAVLINK
 # Generate MAVLinkInstanceFields.h (message ID → instance field name mapping)
 set(MAVLINK_INSTANCE_FIELDS_H "${CMAKE_BINARY_DIR}/MAVLinkInstanceFields.h")
 set(MAVLINK_INSTANCE_FIELDS_GENERATOR "${CMAKE_SOURCE_DIR}/tools/generators/mavlink_instance_fields.py")
-set(MAVLINK_XML_DIR "${mavlink_SOURCE_DIR}/message_definitions/v1.0")
 add_custom_command(
     OUTPUT "${MAVLINK_INSTANCE_FIELDS_H}"
     COMMAND Python3::Interpreter "${MAVLINK_INSTANCE_FIELDS_GENERATOR}"
-            "${MAVLINK_XML_DIR}" "${QGC_MAVLINK_DIALECT}" "${MAVLINK_INSTANCE_FIELDS_H}"
-    DEPENDS mavlink "${MAVLINK_INSTANCE_FIELDS_GENERATOR}"
+            "${MAVLINK_XML_DIR}" "${_mavlink_dialect}" "${MAVLINK_INSTANCE_FIELDS_H}"
+    DEPENDS ${_mavlink_target} ${_mavlink_xml_files} "${MAVLINK_INSTANCE_FIELDS_GENERATOR}"
     COMMENT "Generating MAVLinkInstanceFields.h"
     VERBATIM
 )

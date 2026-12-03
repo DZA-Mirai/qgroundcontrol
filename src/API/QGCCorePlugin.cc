@@ -32,6 +32,10 @@
 #include "ComplexMissionItem.h"
 #include "PlanMasterController.h"
 
+#ifdef QGC_CV_MAVLINK_TEST
+#include "CvMavlinkTest.h"
+#endif
+
 #ifdef QGC_CUSTOM_BUILD
 #include CUSTOMHEADER
 #endif
@@ -72,6 +76,12 @@ QGCCorePlugin *QGCCorePlugin::instance()
 
 const QVariantList &QGCCorePlugin::analyzePages()
 {
+#ifdef QGC_CV_MAVLINK_TEST
+    const bool inspectorRequiresVehicle = !CvMavlinkTest::isEnabled();
+#else
+    constexpr bool inspectorRequiresVehicle = true;
+#endif
+
     // Log Viewer is excluded on mobile (Android/iOS) because parsing large log files
     // (e.g. 900 MB ULog files with 1000+ fields) exhausts the mobile heap, causing
     // OOM crashes. Proper mobile support requires time-bucketed downsampling and will
@@ -103,7 +113,7 @@ const QVariantList &QGCCorePlugin::analyzePages()
             tr("MAVLink Inspector"),
             QUrl::fromUserInput(QStringLiteral("qrc:/qml/QGroundControl/AnalyzeView/MAVLinkInspector/MAVLinkInspectorPage.qml")),
             QUrl::fromUserInput(QStringLiteral("qrc:/qmlimages/MAVLinkInspector.svg")),
-            nullptr, true /* requiresVehicle */)),
+            nullptr, inspectorRequiresVehicle)),
         QVariant::fromValue(new QmlComponentInfo(
             tr("Vibration"),
             QUrl::fromUserInput(QStringLiteral("qrc:/qml/QGroundControl/AnalyzeView/Vibration/VibrationPage.qml")),
