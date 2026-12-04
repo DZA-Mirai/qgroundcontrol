@@ -70,6 +70,10 @@
                 },
                 {
                     "setting": "videoSettings.forceVideoDecoder"
+                },
+                {
+                    "setting": "videoSettings.showCvOverlay",
+                    "showWhen": "isStreamSource"
                 }
             ]
         },

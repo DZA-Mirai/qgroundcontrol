@@ -5,7 +5,9 @@
 
 target_sources(
     ${CMAKE_PROJECT_NAME}
-    PRIVATE ImageProtocolManager.cc
+    PRIVATE CvObservations.cc
+            CvObservations.h
+            ImageProtocolManager.cc
             ImageProtocolManager.h
             MAVLinkFTP.cc
             MAVLinkFTP.h
@@ -54,8 +56,8 @@ set(_mavlink_target mavlink)
 if(QGC_MAVLINK_DIALECT STREQUAL "all" AND QGC_MAVLINK_VERSION STREQUAL "2.0")
     # mavgen resolves XML includes relative to the including file. Keep the pinned
     # upstream definitions and the local dialect together in the build tree.
-    set(_mavlink_dialect qgc_cv_test)
-    set(_dialect_dir "${CMAKE_CURRENT_BINARY_DIR}/cv-test-dialect")
+    set(_mavlink_dialect qgc_cv)
+    set(_dialect_dir "${CMAKE_CURRENT_BINARY_DIR}/cv-dialect")
     file(GLOB _upstream_xml CONFIGURE_DEPENDS "${MAVLINK_XML_DIR}/*.xml")
     set(MAVLINK_XML_DIR "${_dialect_dir}/xml")
     set(_dialect_xml "${MAVLINK_XML_DIR}/${_mavlink_dialect}.xml")
@@ -80,7 +82,7 @@ if(QGC_MAVLINK_DIALECT STREQUAL "all" AND QGC_MAVLINK_VERSION STREQUAL "2.0")
         COMMAND ${_mavgen} --lang=C --output "${_mavlink_include}" "${_dialect_xml}"
         DEPENDS ${_mavgen_dependencies}
         WORKING_DIRECTORY "${mavlink_SOURCE_DIR}"
-        COMMENT "Generating MAVLink 2 C headers for qgc_cv_test"
+        COMMENT "Generating MAVLink 2 C headers for qgc_cv"
         VERBATIM
     )
     add_custom_target(${_mavlink_target} DEPENDS "${_mavlink_header}")
@@ -92,7 +94,7 @@ if(QGC_MAVLINK_DIALECT STREQUAL "all" AND QGC_MAVLINK_VERSION STREQUAL "2.0")
         COMMAND ${_mavgen} --lang=Python3 --output "${_python_dialect}" "${_dialect_xml}"
         DEPENDS ${_mavgen_dependencies}
         WORKING_DIRECTORY "${mavlink_SOURCE_DIR}"
-        COMMENT "Generating MAVLink 2 Python module for qgc_cv_test"
+        COMMENT "Generating MAVLink 2 Python module for qgc_cv"
         VERBATIM
     )
     add_custom_target(qgc_cv_mavlink_python DEPENDS "${_python_dialect}")

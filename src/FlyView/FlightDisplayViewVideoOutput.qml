@@ -1,10 +1,14 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtMultimedia
 
 import QGroundControl
 
 VideoOutput {
+    id: videoOutput
     objectName: "videoContent"
+    property bool showCvOverlay: false
 
     // Do NOT set `orientation` here — VideoOutput composes orientation on top of the
     // QVideoFrame's own rotation()/mirrored() metadata that qgcqvideosink forwards from
@@ -16,10 +20,40 @@ VideoOutput {
               ? VideoOutput.PreserveAspectCrop
               : VideoOutput.PreserveAspectFit
 
+    Loader {
+        anchors.fill: parent
+        active: videoOutput.showCvOverlay
+        visible: QGroundControl.settingsManager.videoSettings.showCvOverlay.rawValue
+
+        sourceComponent: Item {
+            clip: true
+
+            CvVideoOverlay {
+                id: cvOverlay
+                videoSink: videoOutput.videoSink
+            }
+
+            Repeater {
+                model: cvOverlay.rectangles
+
+                Rectangle {
+                    required property rect modelData
+                    x: videoOutput.contentRect.x + modelData.x * videoOutput.contentRect.width
+                    y: videoOutput.contentRect.y + modelData.y * videoOutput.contentRect.height
+                    width: modelData.width * videoOutput.contentRect.width
+                    height: modelData.height * videoOutput.contentRect.height
+                    color: "transparent"
+                    border.color: cvOverlay.tracking ? "#ffb424" : "#30e8ff"
+                    border.width: cvOverlay.tracking ? 3 : 2
+                }
+            }
+        }
+    }
+
     Connections {
         target: QGroundControl.videoManager
         function onImageFileChanged(filename) {
-            grabToImage(function(result) {
+            videoOutput.grabToImage(function(result) {
                 if (!result.saveToFile(filename)) {
                     console.error('Error capturing video frame');
                 }

@@ -112,6 +112,7 @@ Item {
         Component {
             id: videoOutputComponent
             FlightDisplayViewVideoOutput {
+                showCvOverlay: true
             }
         }
         //-- UVC Video (USB Camera or Video Device)

@@ -118,7 +118,7 @@ void push_frame_queued(GstQgcQVideoSink* self, QVideoFrame&& frame, std::optiona
                 if (GstQgc::seiDiagnosticsEnabled()) {
                     drawFrameIdentity(frame, identity);
                 }
-                sink->setVideoFrame(frame);
+                VideoFramePresentation::deliver(sink, frame, identity);
             },
             Qt::QueuedConnection);
     }

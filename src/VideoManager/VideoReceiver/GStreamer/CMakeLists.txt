@@ -73,6 +73,7 @@ target_include_directories(QGCGStreamer
         ${CMAKE_CURRENT_SOURCE_DIR}/HwBuffers/cuda
     PRIVATE
         ${CMAKE_BINARY_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../..
 )
 
 # Qt6::MultimediaQuickPrivate is OPTIONAL at the root find_package; link it when present

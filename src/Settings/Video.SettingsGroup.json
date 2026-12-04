@@ -65,6 +65,14 @@
             "label": "Video Grid Lines"
         },
         {
+            "name": "showCvOverlay",
+            "shortDesc": "Show frame-matched CV boxes on video.",
+            "type": "bool",
+            "default": true,
+            "label": "CV Overlay",
+            "keywords": "computer vision,bounding boxes,overlay"
+        },
+        {
             "name": "videoFit",
             "shortDesc": "Video Display Fit",
             "longDesc": "Handle Video Aspect Ratio.",

@@ -1,0 +1,337 @@
+diff --git a/src/AppSettings/pages/Video.SettingsUI.json b/src/AppSettings/pages/Video.SettingsUI.json
+index 7ee2dd9d7..c46efc768 100644
+--- a/src/AppSettings/pages/Video.SettingsUI.json
++++ b/src/AppSettings/pages/Video.SettingsUI.json
+@@ -70,6 +70,10 @@
+                 },
+                 {
+                     "setting": "videoSettings.forceVideoDecoder"
++                },
++                {
++                    "setting": "videoSettings.showCvOverlay",
++                    "showWhen": "isStreamSource"
+                 }
+             ]
+         },
+diff --git a/src/FlyView/CMakeLists.txt b/src/FlyView/CMakeLists.txt
+index 34feadeac..4238416a9 100644
+--- a/src/FlyView/CMakeLists.txt
++++ b/src/FlyView/CMakeLists.txt
+@@ -5,6 +5,9 @@
+ 
+ qt_add_library(FlyViewModule STATIC)
+ 
++target_sources(${CMAKE_PROJECT_NAME} PRIVATE CvVideoOverlay.cc CvVideoOverlay.h)
++target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++
+ qt_add_qml_module(FlyViewModule
+     URI QGroundControl.FlyView
+     VERSION 1.0
+diff --git a/src/FlyView/FlightDisplayViewVideo.qml b/src/FlyView/FlightDisplayViewVideo.qml
+index 6198941e7..84a681a6b 100644
+--- a/src/FlyView/FlightDisplayViewVideo.qml
++++ b/src/FlyView/FlightDisplayViewVideo.qml
+@@ -112,6 +112,7 @@ Item {
+         Component {
+             id: videoOutputComponent
+             FlightDisplayViewVideoOutput {
++                showCvOverlay: true
+             }
+         }
+         //-- UVC Video (USB Camera or Video Device)
+diff --git a/src/FlyView/FlightDisplayViewVideoOutput.qml b/src/FlyView/FlightDisplayViewVideoOutput.qml
+index e89e70fe5..b6f8f6697 100644
+--- a/src/FlyView/FlightDisplayViewVideoOutput.qml
++++ b/src/FlyView/FlightDisplayViewVideoOutput.qml
+@@ -1,10 +1,14 @@
++pragma ComponentBehavior: Bound
++
+ import QtQuick
+ import QtMultimedia
+ 
+ import QGroundControl
+ 
+ VideoOutput {
++    id: videoOutput
+     objectName: "videoContent"
++    property bool showCvOverlay: false
+ 
+     // Do NOT set `orientation` here — VideoOutput composes orientation on top of the
+     // QVideoFrame's own rotation()/mirrored() metadata that qgcqvideosink forwards from
+@@ -16,10 +20,40 @@ VideoOutput {
+               ? VideoOutput.PreserveAspectCrop
+               : VideoOutput.PreserveAspectFit
+ 
++    Loader {
++        anchors.fill: parent
++        active: videoOutput.showCvOverlay
++        visible: QGroundControl.settingsManager.videoSettings.showCvOverlay.rawValue
++
++        sourceComponent: Item {
++            clip: true
++
++            CvVideoOverlay {
++                id: cvOverlay
++                videoSink: videoOutput.videoSink
++            }
++
++            Repeater {
++                model: cvOverlay.rectangles
++
++                Rectangle {
++                    required property rect modelData
++                    x: videoOutput.contentRect.x + modelData.x * videoOutput.contentRect.width
++                    y: videoOutput.contentRect.y + modelData.y * videoOutput.contentRect.height
++                    width: modelData.width * videoOutput.contentRect.width
++                    height: modelData.height * videoOutput.contentRect.height
++                    color: "transparent"
++                    border.color: cvOverlay.tracking ? "#ffb424" : "#30e8ff"
++                    border.width: cvOverlay.tracking ? 3 : 2
++                }
++            }
++        }
++    }
++
+     Connections {
+         target: QGroundControl.videoManager
+         function onImageFileChanged(filename) {
+-            grabToImage(function(result) {
++            videoOutput.grabToImage(function(result) {
+                 if (!result.saveToFile(filename)) {
+                     console.error('Error capturing video frame');
+                 }
+diff --git a/src/MAVLink/CMakeLists.txt b/src/MAVLink/CMakeLists.txt
+index 848352874..bba237b53 100644
+--- a/src/MAVLink/CMakeLists.txt
++++ b/src/MAVLink/CMakeLists.txt
+@@ -5,7 +5,9 @@
+ 
+ target_sources(
+     ${CMAKE_PROJECT_NAME}
+-    PRIVATE ImageProtocolManager.cc
++    PRIVATE CvObservations.cc
++            CvObservations.h
++            ImageProtocolManager.cc
+             ImageProtocolManager.h
+             MAVLinkFTP.cc
+             MAVLinkFTP.h
+@@ -54,8 +56,8 @@ set(_mavlink_target mavlink)
+ if(QGC_MAVLINK_DIALECT STREQUAL "all" AND QGC_MAVLINK_VERSION STREQUAL "2.0")
+     # mavgen resolves XML includes relative to the including file. Keep the pinned
+     # upstream definitions and the local dialect together in the build tree.
+-    set(_mavlink_dialect qgc_cv_test)
+-    set(_dialect_dir "${CMAKE_CURRENT_BINARY_DIR}/cv-test-dialect")
++    set(_mavlink_dialect qgc_cv)
++    set(_dialect_dir "${CMAKE_CURRENT_BINARY_DIR}/cv-dialect")
+     file(GLOB _upstream_xml CONFIGURE_DEPENDS "${MAVLINK_XML_DIR}/*.xml")
+     set(MAVLINK_XML_DIR "${_dialect_dir}/xml")
+     set(_dialect_xml "${MAVLINK_XML_DIR}/${_mavlink_dialect}.xml")
+@@ -80,7 +82,7 @@ if(QGC_MAVLINK_DIALECT STREQUAL "all" AND QGC_MAVLINK_VERSION STREQUAL "2.0")
+         COMMAND ${_mavgen} --lang=C --output "${_mavlink_include}" "${_dialect_xml}"
+         DEPENDS ${_mavgen_dependencies}
+         WORKING_DIRECTORY "${mavlink_SOURCE_DIR}"
+-        COMMENT "Generating MAVLink 2 C headers for qgc_cv_test"
++        COMMENT "Generating MAVLink 2 C headers for qgc_cv"
+         VERBATIM
+     )
+     add_custom_target(${_mavlink_target} DEPENDS "${_mavlink_header}")
+@@ -92,7 +94,7 @@ if(QGC_MAVLINK_DIALECT STREQUAL "all" AND QGC_MAVLINK_VERSION STREQUAL "2.0")
+         COMMAND ${_mavgen} --lang=Python3 --output "${_python_dialect}" "${_dialect_xml}"
+         DEPENDS ${_mavgen_dependencies}
+         WORKING_DIRECTORY "${mavlink_SOURCE_DIR}"
+-        COMMENT "Generating MAVLink 2 Python module for qgc_cv_test"
++        COMMENT "Generating MAVLink 2 Python module for qgc_cv"
+         VERBATIM
+     )
+     add_custom_target(qgc_cv_mavlink_python DEPENDS "${_python_dialect}")
+diff --git a/src/MAVLink/qgc_cv_test.xml b/src/MAVLink/qgc_cv_test.xml
+deleted file mode 100644
+index 6618e868f..000000000
+--- a/src/MAVLink/qgc_cv_test.xml
++++ /dev/null
+@@ -1,41 +0,0 @@
+-<?xml version="1.0"?>
+-<mavlink>
+-  <include>all.xml</include>
+-  <messages>
+-    <message id="65300" name="CV_TEST_OBSERVATION">
+-      <description>Synthetic observation for the QGC CV transport experiment.</description>
+-      <field type="uint64_t" name="run_id">Synthetic run identifier.</field>
+-      <field type="uint64_t" name="frame_id">Synthetic source frame identifier.</field>
+-      <field type="uint32_t" name="result_seq">Observation sequence starting at zero and wrapping at 32 bits.</field>
+-      <field type="uint8_t" name="sample_count">Number of valid samples, from zero to four. Zero denotes an empty result.</field>
+-      <field type="uint16_t[4]" name="samples">Test values. Unused entries are zero.</field>
+-    </message>
+-    <message id="65301" name="CV_TEST_REQUEST">
+-      <description>Diagnostic echo request from QGC.</description>
+-      <field type="uint32_t" name="request_id">Identifier echoed in the response.</field>
+-      <field type="uint8_t" name="target_system">System ID of the test peer.</field>
+-      <field type="uint8_t" name="target_component">Component ID of the test peer.</field>
+-      <field type="uint32_t" name="test_value">Value echoed in the response.</field>
+-    </message>
+-    <message id="65302" name="CV_TEST_RESPONSE">
+-      <description>Diagnostic echo response from the CV test peer.</description>
+-      <field type="uint32_t" name="request_id">Identifier from the request.</field>
+-      <field type="uint8_t" name="target_system">System ID of the requester.</field>
+-      <field type="uint8_t" name="target_component">Component ID of the requester.</field>
+-      <field type="uint32_t" name="test_value">Value from the request.</field>
+-      <field type="uint8_t" name="status">Zero indicates a successful echo.</field>
+-    </message>
+-    <message id="65303" name="CV_OBSERVATION">
+-      <description>One overview or single-target observation in original source-frame pixels.</description>
+-      <field type="uint64_t" name="run_id">Run identifier shared with H.264 SEI.</field>
+-      <field type="uint64_t" name="frame_id">Unmodified source frame identifier.</field>
+-      <field type="uint32_t" name="result_seq">Sequence of observations offered for publication, modulo 2^32.</field>
+-      <field type="uint16_t" name="source_width" units="pix">Original source frame width.</field>
+-      <field type="uint16_t" name="source_height" units="pix">Original source frame height.</field>
+-      <field type="uint8_t" name="mode">0 for overview, 1 for single-target tracking.</field>
+-      <field type="uint8_t" name="box_count">Number of valid boxes, from 0 to 24. Zero means an empty overview or no valid tracking box.</field>
+-      <field type="uint8_t" name="truncated">1 if additional valid overview boxes did not fit, otherwise 0.</field>
+-      <field type="uint16_t[96]" name="boxes">Up to 24 half-open xyxy boxes in source pixels, clipped to the source and rounded outward. The index is local to this message. Unused entries are zero.</field>
+-    </message>
+-  </messages>
+-</mavlink>
+diff --git a/src/QGCApplication.cc b/src/QGCApplication.cc
+index ccbb0f154..ed6ed4b07 100644
+--- a/src/QGCApplication.cc
++++ b/src/QGCApplication.cc
+@@ -18,6 +18,7 @@
+ #include "AppSettings.h"
+ #include "AudioOutput.h"
+ #include "ColoredSvgImageProvider.h"
++#include "CvObservations.h"
+ #include "FollowMe.h"
+ #include "GraphicsSetup.h"
+ #include "JoystickManager.h"
+@@ -302,6 +303,7 @@ void QGCApplication::_initForNormalAppBoot()
+ {
+     (void) _initVideo();
+ 
++    (void) CvObservationReceiver::instance();
+     (void) _initQmlRootWindow();
+ 
+     AudioOutput::instance()->init(SettingsManager::instance()->appSettings()->audioVolume(),
+diff --git a/src/Settings/Video.SettingsGroup.json b/src/Settings/Video.SettingsGroup.json
+index 41696f7cb..b5838b408 100644
+--- a/src/Settings/Video.SettingsGroup.json
++++ b/src/Settings/Video.SettingsGroup.json
+@@ -64,6 +64,14 @@
+             "default": false,
+             "label": "Video Grid Lines"
+         },
++        {
++            "name": "showCvOverlay",
++            "shortDesc": "Show frame-matched CV boxes on video.",
++            "type": "bool",
++            "default": true,
++            "label": "CV Overlay",
++            "keywords": "computer vision,bounding boxes,overlay"
++        },
+         {
+             "name": "videoFit",
+             "shortDesc": "Video Display Fit",
+diff --git a/src/Settings/VideoSettings.cc b/src/Settings/VideoSettings.cc
+index ae43d03c6..bd0acee10 100644
+--- a/src/Settings/VideoSettings.cc
++++ b/src/Settings/VideoSettings.cc
+@@ -87,6 +87,7 @@ void VideoSettings::_setDefaults()
+ DECLARE_SETTINGSFACT(VideoSettings, aspectRatio)
+ DECLARE_SETTINGSFACT(VideoSettings, videoFit)
+ DECLARE_SETTINGSFACT(VideoSettings, gridLines)
++DECLARE_SETTINGSFACT(VideoSettings, showCvOverlay)
+ DECLARE_SETTINGSFACT(VideoSettings, showRecControl)
+ DECLARE_SETTINGSFACT(VideoSettings, recordingFormat)
+ DECLARE_SETTINGSFACT(VideoSettings, maxVideoSize)
+diff --git a/src/Settings/VideoSettings.h b/src/Settings/VideoSettings.h
+index 6bd21c19b..4f9249227 100644
+--- a/src/Settings/VideoSettings.h
++++ b/src/Settings/VideoSettings.h
+@@ -20,6 +20,7 @@ class VideoSettings : public SettingsGroup
+     DEFINE_SETTINGFACT(aspectRatio)
+     DEFINE_SETTINGFACT(videoFit)
+     DEFINE_SETTINGFACT(gridLines)
++    DEFINE_SETTINGFACT(showCvOverlay)
+     DEFINE_SETTINGFACT(showRecControl)
+     DEFINE_SETTINGFACT(recordingFormat)
+     DEFINE_SETTINGFACT(maxVideoSize)
+diff --git a/src/VideoManager/CMakeLists.txt b/src/VideoManager/CMakeLists.txt
+index a707d52e5..e67754ccb 100644
+--- a/src/VideoManager/CMakeLists.txt
++++ b/src/VideoManager/CMakeLists.txt
+@@ -7,6 +7,7 @@ target_sources(${CMAKE_PROJECT_NAME}
+     PRIVATE
+         SubtitleWriter.cc
+         SubtitleWriter.h
++        VideoFramePresentation.h
+         VideoManager.cc
+         VideoManager.h
+ )
+diff --git a/src/VideoManager/VideoReceiver/GStreamer/CMakeLists.txt b/src/VideoManager/VideoReceiver/GStreamer/CMakeLists.txt
+index 09fbc013d..b250a9788 100644
+--- a/src/VideoManager/VideoReceiver/GStreamer/CMakeLists.txt
++++ b/src/VideoManager/VideoReceiver/GStreamer/CMakeLists.txt
+@@ -73,6 +73,7 @@ target_include_directories(QGCGStreamer
+         ${CMAKE_CURRENT_SOURCE_DIR}/HwBuffers/cuda
+     PRIVATE
+         ${CMAKE_BINARY_DIR}
++        ${CMAKE_CURRENT_SOURCE_DIR}/../..
+ )
+ 
+ # Qt6::MultimediaQuickPrivate is OPTIONAL at the root find_package; link it when present
+diff --git a/src/VideoManager/VideoReceiver/GStreamer/gstqgc/GstVideoFrameIdentity.h b/src/VideoManager/VideoReceiver/GStreamer/gstqgc/GstVideoFrameIdentity.h
+index 3a88a2349..7e5bcce09 100644
+--- a/src/VideoManager/VideoReceiver/GStreamer/gstqgc/GstVideoFrameIdentity.h
++++ b/src/VideoManager/VideoReceiver/GStreamer/gstqgc/GstVideoFrameIdentity.h
+@@ -4,6 +4,8 @@
+ #include <QtCore/QtEndian>
+ #include <gst/gst.h>
+ #include <optional>
++
++#include "VideoFramePresentation.h"
+ #if GST_CHECK_VERSION(1, 22, 0)
+ #include <cstring>
+ #include <gst/video/video-sei.h>
+@@ -11,11 +13,7 @@
+ 
+ namespace GstQgc {
+ 
+-struct FrameIdentity
+-{
+-    quint64 runId;
+-    quint64 frameId;
+-};
++using FrameIdentity = VideoFrameIdentity;
+ 
+ inline std::optional<FrameIdentity> readFrameIdentity([[maybe_unused]] GstBuffer* buffer)
+ {
+diff --git a/src/VideoManager/VideoReceiver/GStreamer/gstqgc/gstqgcqvideosink.cc b/src/VideoManager/VideoReceiver/GStreamer/gstqgc/gstqgcqvideosink.cc
+index 1f1b42b1a..911a3205e 100644
+--- a/src/VideoManager/VideoReceiver/GStreamer/gstqgc/gstqgcqvideosink.cc
++++ b/src/VideoManager/VideoReceiver/GStreamer/gstqgc/gstqgcqvideosink.cc
+@@ -118,7 +118,7 @@ void push_frame_queued(GstQgcQVideoSink* self, QVideoFrame&& frame, std::optiona
+                 if (GstQgc::seiDiagnosticsEnabled()) {
+                     drawFrameIdentity(frame, identity);
+                 }
+-                sink->setVideoFrame(frame);
++                VideoFramePresentation::deliver(sink, frame, identity);
+             },
+             Qt::QueuedConnection);
+     }
+diff --git a/test/FlyView/CMakeLists.txt b/test/FlyView/CMakeLists.txt
+index 7e8b2f6e8..8ca61d460 100644
+--- a/test/FlyView/CMakeLists.txt
++++ b/test/FlyView/CMakeLists.txt
+@@ -5,10 +5,13 @@
+ 
+ target_sources(${CMAKE_PROJECT_NAME}
+     PRIVATE
++        CvVideoOverlayTest.cc
++        CvVideoOverlayTest.h
+         ProximityRadarValuesTest.cc
+         ProximityRadarValuesTest.h
+ )
+ 
+ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+ 
++add_qgc_test(CvVideoOverlayTest LABELS Unit ENV_MODIFICATION "QGC_CV_MAVLINK_SOURCE=set:42:191")
+ add_qgc_test(ProximityRadarValuesTest LABELS Integration Vehicle)

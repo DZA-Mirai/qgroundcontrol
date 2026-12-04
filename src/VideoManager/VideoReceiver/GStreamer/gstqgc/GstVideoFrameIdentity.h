@@ -4,6 +4,8 @@
 #include <QtCore/QtEndian>
 #include <gst/gst.h>
 #include <optional>
+
+#include "VideoFramePresentation.h"
 #if GST_CHECK_VERSION(1, 22, 0)
 #include <cstring>
 #include <gst/video/video-sei.h>
@@ -11,11 +13,7 @@
 
 namespace GstQgc {
 
-struct FrameIdentity
-{
-    quint64 runId;
-    quint64 frameId;
-};
+using FrameIdentity = VideoFrameIdentity;
 
 inline std::optional<FrameIdentity> readFrameIdentity([[maybe_unused]] GstBuffer* buffer)
 {

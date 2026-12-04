@@ -18,6 +18,7 @@
 #include "AppSettings.h"
 #include "AudioOutput.h"
 #include "ColoredSvgImageProvider.h"
+#include "CvObservations.h"
 #include "FollowMe.h"
 #include "GraphicsSetup.h"
 #include "JoystickManager.h"
@@ -302,6 +303,7 @@ void QGCApplication::_initForNormalAppBoot()
 {
     (void) _initVideo();
 
+    (void) CvObservationReceiver::instance();
     (void) _initQmlRootWindow();
 
     AudioOutput::instance()->init(SettingsManager::instance()->appSettings()->audioVolume(),
