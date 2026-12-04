@@ -1,0 +1,36 @@
+diff --git a/src/API/QGCCorePlugin.cc b/src/API/QGCCorePlugin.cc
+index 4f93c99bf..05f79f419 100644
+--- a/src/API/QGCCorePlugin.cc
++++ b/src/API/QGCCorePlugin.cc
+@@ -77,7 +77,8 @@ QGCCorePlugin *QGCCorePlugin::instance()
+ const QVariantList &QGCCorePlugin::analyzePages()
+ {
+ #ifdef QGC_CV_MAVLINK_TEST
+-    const bool inspectorRequiresVehicle = !CvMavlinkTest::isEnabled();
++    const bool inspectorRequiresVehicle =
++        !CvMavlinkTest::isEnabled() && qEnvironmentVariableIntValue("QGC_CV_MAVLINK_INSPECTOR") != 1;
+ #else
+     constexpr bool inspectorRequiresVehicle = true;
+ #endif
+diff --git a/src/MAVLink/qgc_cv_test.xml b/src/MAVLink/qgc_cv_test.xml
+index 79e942f31..6618e868f 100644
+--- a/src/MAVLink/qgc_cv_test.xml
++++ b/src/MAVLink/qgc_cv_test.xml
+@@ -25,5 +25,17 @@
+       <field type="uint32_t" name="test_value">Value from the request.</field>
+       <field type="uint8_t" name="status">Zero indicates a successful echo.</field>
+     </message>
++    <message id="65303" name="CV_OBSERVATION">
++      <description>One overview or single-target observation in original source-frame pixels.</description>
++      <field type="uint64_t" name="run_id">Run identifier shared with H.264 SEI.</field>
++      <field type="uint64_t" name="frame_id">Unmodified source frame identifier.</field>
++      <field type="uint32_t" name="result_seq">Sequence of observations offered for publication, modulo 2^32.</field>
++      <field type="uint16_t" name="source_width" units="pix">Original source frame width.</field>
++      <field type="uint16_t" name="source_height" units="pix">Original source frame height.</field>
++      <field type="uint8_t" name="mode">0 for overview, 1 for single-target tracking.</field>
++      <field type="uint8_t" name="box_count">Number of valid boxes, from 0 to 24. Zero means an empty overview or no valid tracking box.</field>
++      <field type="uint8_t" name="truncated">1 if additional valid overview boxes did not fit, otherwise 0.</field>
++      <field type="uint16_t[96]" name="boxes">Up to 24 half-open xyxy boxes in source pixels, clipped to the source and rounded outward. The index is local to this message. Unused entries are zero.</field>
++    </message>
+   </messages>
+ </mavlink>

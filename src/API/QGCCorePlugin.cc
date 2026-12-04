@@ -77,7 +77,8 @@ QGCCorePlugin *QGCCorePlugin::instance()
 const QVariantList &QGCCorePlugin::analyzePages()
 {
 #ifdef QGC_CV_MAVLINK_TEST
-    const bool inspectorRequiresVehicle = !CvMavlinkTest::isEnabled();
+    const bool inspectorRequiresVehicle =
+        !CvMavlinkTest::isEnabled() && qEnvironmentVariableIntValue("QGC_CV_MAVLINK_INSPECTOR") != 1;
 #else
     constexpr bool inspectorRequiresVehicle = true;
 #endif

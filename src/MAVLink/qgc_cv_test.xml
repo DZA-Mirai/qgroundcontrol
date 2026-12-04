@@ -25,5 +25,17 @@
       <field type="uint32_t" name="test_value">Value from the request.</field>
       <field type="uint8_t" name="status">Zero indicates a successful echo.</field>
     </message>
+    <message id="65303" name="CV_OBSERVATION">
+      <description>One overview or single-target observation in original source-frame pixels.</description>
+      <field type="uint64_t" name="run_id">Run identifier shared with H.264 SEI.</field>
+      <field type="uint64_t" name="frame_id">Unmodified source frame identifier.</field>
+      <field type="uint32_t" name="result_seq">Sequence of observations offered for publication, modulo 2^32.</field>
+      <field type="uint16_t" name="source_width" units="pix">Original source frame width.</field>
+      <field type="uint16_t" name="source_height" units="pix">Original source frame height.</field>
+      <field type="uint8_t" name="mode">0 for overview, 1 for single-target tracking.</field>
+      <field type="uint8_t" name="box_count">Number of valid boxes, from 0 to 24. Zero means an empty overview or no valid tracking box.</field>
+      <field type="uint8_t" name="truncated">1 if additional valid overview boxes did not fit, otherwise 0.</field>
+      <field type="uint16_t[96]" name="boxes">Up to 24 half-open xyxy boxes in source pixels, clipped to the source and rounded outward. The index is local to this message. Unused entries are zero.</field>
+    </message>
   </messages>
 </mavlink>
