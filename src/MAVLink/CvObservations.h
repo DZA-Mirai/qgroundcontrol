@@ -44,6 +44,15 @@ private:
     QList<Entry> _entries;
 };
 
+struct CvSearchZone
+{
+    static constexpr auto kMaxAge = std::chrono::milliseconds(1500);
+    VideoFrameIdentity key;
+    QSize sourceSize;
+    QRect box;
+    CvObservationHistory::Clock::time_point receivedAt;
+};
+
 class CvObservationReceiver : public QObject
 {
     Q_OBJECT
@@ -54,9 +63,13 @@ public:
 
     const CvObservationHistory& history() const { return _history; }
 
+    const std::optional<CvSearchZone>& searchZone() const { return _searchZone; }
+
 signals:
     void observationReceived();
+    void searchZoneReceived();
 
 private:
     CvObservationHistory _history;
+    std::optional<CvSearchZone> _searchZone;
 };

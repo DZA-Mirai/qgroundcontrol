@@ -73,6 +73,14 @@
             "keywords": "computer vision,bounding boxes,overlay"
         },
         {
+            "name": "showCvSearchZone",
+            "shortDesc": "Show the CV search region on video.",
+            "type": "bool",
+            "default": true,
+            "label": "CV Search Zone",
+            "keywords": "computer vision,search zone"
+        },
+        {
             "name": "videoFit",
             "shortDesc": "Video Display Fit",
             "longDesc": "Handle Video Aspect Ratio.",

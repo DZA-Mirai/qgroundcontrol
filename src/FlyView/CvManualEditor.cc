@@ -3,6 +3,7 @@
 #include <QtCore/QLineF>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 
 #include "CvVideoGeometry.h"
@@ -74,6 +75,9 @@ CvManualEditor::CvManualEditor(QObject* parent) : QObject(parent)
             emit remainingChanged();
         }
     });
+    _refineTimer.setSingleShot(true);
+    _refineTimer.setTimerType(Qt::PreciseTimer);
+    connect(&_refineTimer, &QTimer::timeout, this, &CvManualEditor::_confirmRefine);
 }
 
 bool CvManualEditor::demoEnabled()
@@ -85,6 +89,59 @@ bool CvManualEditor::demoEnabled()
 int CvManualEditor::refineDuration() const
 {
     return duration("QGC_CV_REFINE_MS", 750, 500, 1000);
+}
+
+void CvManualEditor::setController(CvOperatorController* controller)
+{
+    if (_controller == controller) {
+        return;
+    }
+    if (_controller) {
+        disconnect(_controller, nullptr, this, nullptr);
+    }
+    release();
+    _controller = controller;
+    if (_controller) {
+        connect(controller, &CvOperatorController::stateChanged, this, &CvManualEditor::_stateChanged);
+        connect(controller, &CvOperatorController::requestChanged, this, &CvManualEditor::draftChanged);
+        connect(controller, &CvOperatorController::requestFinished, this, [this](bool completed) {
+            if (!completed && frozen() && !_drawConfirmed) {
+                release();
+            }
+        });
+    }
+    emit controllerChanged();
+}
+
+void CvManualEditor::_stateChanged()
+{
+    if (!_editedOperation) {
+        return;
+    }
+    if (!_controller->remoteControlAllowed() || !_drawIdentity || _controller->runId() != _drawIdentity->runId ||
+        _controller->operationId() != _editedOperation) {
+        release();
+        return;
+    }
+    switch (_controller->mode()) {
+        case CvOperatorController::Manual:
+            break;
+        case CvOperatorController::Draw:
+            _drawConfirmed = true;
+            _deadline = QDeadlineTimer(_controller->drawRemainingMs(), Qt::PreciseTimer);
+            emit remainingChanged();
+            emit draftChanged();
+            break;
+        case CvOperatorController::Refine:
+            resumeVideo();
+            break;
+        case CvOperatorController::Catchup:
+            endRefine();
+            break;
+        default:
+            release();
+            break;
+    }
 }
 
 void CvManualEditor::setLiveSink(QVideoSink* sink)
@@ -111,7 +168,8 @@ void CvManualEditor::setLiveSink(QVideoSink* sink)
                 return;
             }
             const auto identity = VideoFramePresentation::identityFor(sink, frame);
-            if (frozen() && _frozenIdentity && identity && identity->runId != _frozenIdentity->runId) {
+            const auto draftIdentity = _drawIdentity ? _drawIdentity : _frozenIdentity;
+            if (draftIdentity && identity && identity->runId != draftIdentity->runId) {
                 invalidate();
             }
             _live = {frame, identity};
@@ -172,25 +230,29 @@ bool CvManualEditor::freeze()
     if (!_crop.isEmpty() || !_frozenSink || visibleVideo().isEmpty()) {
         return false;
     }
-    Frame current;
-    {
-        QMutexLocker lock(&_frameMutex);
-        current = _synchronized;
-    }
+    const Frame current = _presented();
     if (!current.pixels.isValid()) {
         return false;
     }
 
     const auto format = current.pixels.surfaceFormat();
     const QSize video = format.viewport().size();
-    const auto demoSize = qEnvironmentVariable("QGC_CV_DEMO_SOURCE_SIZE").split(u'x');
-    bool widthOk = false;
-    bool heightOk = false;
-    const int width = demoSize.value(0).toInt(&widthOk);
-    const int height = demoSize.value(1).toInt(&heightOk);
-    const QRect crop = widthOk && heightOk && demoSize.size() == 2
-                           ? CvVideoGeometry::sourceCrop(QSize(width, height), video)
-                           : QRect(QPoint(), video);
+    QRect crop;
+    if (_controller) {
+        if (!current.identity || current.identity->runId != _controller->runId() ||
+            _controller->mode() != CvOperatorController::Manual || _controller->waiting()) {
+            return false;
+        }
+        crop = CvVideoGeometry::sourceCrop(_controller->sourceSize(), video);
+    } else {
+        const auto demoSize = qEnvironmentVariable("QGC_CV_DEMO_SOURCE_SIZE").split(u'x');
+        bool widthOk = false;
+        bool heightOk = false;
+        const int width = demoSize.value(0).toInt(&widthOk);
+        const int height = demoSize.value(1).toInt(&heightOk);
+        crop = widthOk && heightOk && demoSize.size() == 2 ? CvVideoGeometry::sourceCrop(QSize(width, height), video)
+                                                           : QRect(QPoint(), video);
+    }
     if (crop.isEmpty()) {
         return false;
     }
@@ -202,11 +264,27 @@ bool CvManualEditor::freeze()
     _crop = crop;
     _orientation = CvVideoGeometry::frameOrientation(format, current.pixels.rotation(), current.pixels.mirrored());
     _frozenIdentity = current.identity;
-    _deadline = QDeadlineTimer(duration("QGC_CV_DRAW_MS", 10000, 100, 120000), Qt::PreciseTimer);
+    _deadline = QDeadlineTimer(
+        _controller ? CvOperatorController::kRequestTimeoutMs : duration("QGC_CV_DRAW_MS", 10000, 100, 120000),
+        Qt::PreciseTimer);
+    if (_controller) {
+        _editedOperation = _controller->operationId();
+        _drawIdentity = current.identity;
+    }
     _timer.start();
     emit frozenChanged();
     emit remainingChanged();
+    if (_controller && !_controller->beginDraw(*current.identity)) {
+        release();
+        return false;
+    }
     return true;
+}
+
+CvManualEditor::Frame CvManualEditor::_presented() const
+{
+    QMutexLocker lock(&_frameMutex);
+    return _synchronized;
 }
 
 void CvManualEditor::resumeVideo()
@@ -234,6 +312,10 @@ void CvManualEditor::release()
     _box = {};
     _originalBox = {};
     _drag = Drag::None;
+    _editedOperation = 0;
+    _drawIdentity.reset();
+    _drawConfirmed = false;
+    endRefine();
     if (frozen()) {
         resumeVideo();
     } else {
@@ -275,6 +357,7 @@ void CvManualEditor::setViewport(const QRectF& rect)
 void CvManualEditor::_geometryChanged()
 {
     cancelDrag();
+    endRefine();
     emit geometryChanged();
     emit draftChanged();
 }
@@ -296,12 +379,17 @@ QRectF CvManualEditor::displayBox() const
 
 bool CvManualEditor::canConfirm() const
 {
-    return frozen() && !_deadline.hasExpired() && !_content.isEmpty() && _drag == Drag::None && _box.width() >= 4 &&
+    return (!_controller ||
+            (_drawConfirmed && _controller->mode() == CvOperatorController::Draw && !_controller->waiting())) &&
+           frozen() && !_deadline.hasExpired() && !_content.isEmpty() && _drag == Drag::None && _box.width() >= 4 &&
            _box.height() >= 4 && _visibleSource().adjusted(-1e-6, -1e-6, 1e-6, 1e-6).contains(_box);
 }
 
 bool CvManualEditor::beginDrag(QPointF position, qreal handleRadius)
 {
+    if (_controller && _controller->waiting()) {
+        return false;
+    }
     if (!visibleVideo().contains(position) || (!frozen() && !freeze()) || _deadline.hasExpired()) {
         return false;
     }
@@ -362,4 +450,81 @@ void CvManualEditor::cancelDrag()
         _box = _originalBox;
         endDrag();
     }
+}
+
+bool CvManualEditor::submitDraw()
+{
+    if (!_controller || !canConfirm()) {
+        return false;
+    }
+    const int left = std::floor(_box.left()), top = std::floor(_box.top());
+    const QRect box(left, top, std::ceil(_box.right()) - left, std::ceil(_box.bottom()) - top);
+    if (!_controller->saveTemplate(box)) {
+        return false;
+    }
+    _box = QRectF(box);
+    emit draftChanged();
+    return true;
+}
+
+bool CvManualEditor::beginRefine(QPointF position)
+{
+    if (!_controller || _controller->waiting() || _controller->mode() != CvOperatorController::Refine ||
+        !_drawIdentity || _box.isEmpty() || !visibleVideo().contains(position)) {
+        return false;
+    }
+    const auto current = _presented();
+    if (!current.identity || current.identity->runId != _drawIdentity->runId ||
+        current.identity->frameId <= _drawIdentity->frameId) {
+        return false;
+    }
+    const auto format = current.pixels.surfaceFormat();
+    _orientation = CvVideoGeometry::frameOrientation(format, current.pixels.rotation(), current.pixels.mirrored());
+    const auto display = displayBox();
+    const qreal dx = std::max({display.left() - position.x(), 0.0, position.x() - display.right()});
+    const qreal dy = std::max({display.top() - position.y(), 0.0, position.y() - display.bottom()});
+    if (std::hypot(dx, dy) > 30 || !_visibleSource().contains(_box)) {
+        return false;
+    }
+    _refineAnchor = _displayTransform().inverted().map(position);
+    _refineStart = _box;
+    _refineTimer.start(refineDuration());
+    emit draftChanged();
+    return true;
+}
+
+void CvManualEditor::moveRefine(QPointF position)
+{
+    if (!refineHolding()) {
+        return;
+    }
+    const auto bounds = _visibleSource();
+    const QPointF minimum(std::ceil(bounds.left()), std::ceil(bounds.top()));
+    const QPointF maximum(std::floor(bounds.right() - _box.width()), std::floor(bounds.bottom() - _box.height()));
+    if (maximum.x() < minimum.x() || maximum.y() < minimum.y()) {
+        endRefine();
+        return;
+    }
+    const QPointF offset = _displayTransform().inverted().map(position) - _refineAnchor;
+    const QPointF raw = _refineStart.topLeft() + offset;
+    _box.moveTopLeft(clampPoint(QPointF(qRound(raw.x()), qRound(raw.y())), QRectF(minimum, maximum)));
+    emit draftChanged();
+}
+
+void CvManualEditor::endRefine()
+{
+    if (refineHolding()) {
+        _refineTimer.stop();
+        emit draftChanged();
+    }
+}
+
+void CvManualEditor::_confirmRefine()
+{
+    const auto current = _presented();
+    if (_controller && current.identity && _drawIdentity && current.identity->runId == _drawIdentity->runId &&
+        current.identity->frameId > _drawIdentity->frameId && _visibleSource().contains(_box)) {
+        _controller->confirmLive(*current.identity, _box.toRect());
+    }
+    emit draftChanged();
 }

@@ -10,6 +10,8 @@ CvVideoOverlay::CvVideoOverlay(QObject* parent) : QObject(parent)
     connect(&_expiryTimer, &QTimer::timeout, this, &CvVideoOverlay::_updateOverlay);
     connect(CvObservationReceiver::instance(), &CvObservationReceiver::observationReceived, this,
             &CvVideoOverlay::_updateOverlay);
+    connect(CvObservationReceiver::instance(), &CvObservationReceiver::searchZoneReceived, this,
+            &CvVideoOverlay::_updateOverlay);
 }
 
 void CvVideoOverlay::setVideoSink(QVideoSink* sink)
@@ -114,8 +116,10 @@ void CvVideoOverlay::_updateOverlay()
     QVariantList rectangles;
     _hits.clear();
     bool tracking = false;
+    QRectF searchZone;
     const auto now = CvObservationHistory::Clock::now();
-    const auto* entry = _frame ? CvObservationReceiver::instance()->history().select(*_frame, now) : nullptr;
+    const auto* receiver = CvObservationReceiver::instance();
+    const auto* entry = _frame ? receiver->history().select(*_frame, now) : nullptr;
     if (entry && (!_operatorController || _operatorController->allowsObservation(entry->observation.key.runId,
                                                                                 entry->observation.tracking))) {
         const auto& observation = entry->observation;
@@ -130,16 +134,31 @@ void CvVideoOverlay::_updateOverlay()
         tracking = observation.tracking;
     }
 
+    auto expiry = CvObservationHistory::Clock::time_point::max();
     if (!rectangles.isEmpty()) {
         // Also expire when video stops on the last frame and no more packets arrive.
         _expires = entry->receivedAt + CvObservationHistory::kMaxAge;
-        _expiryTimer.start(std::chrono::ceil<std::chrono::milliseconds>(_expires - now));
-    } else {
-        _expiryTimer.stop();
+        expiry = _expires;
     }
-    if (_rectangles != rectangles || _tracking != tracking) {
+    const auto& zone = receiver->searchZone();
+    // Zone geometry is fixed within a run. Frame ID orders updates independently of video latency.
+    if (_frame && _operatorController && zone && _frame->runId == zone->key.runId &&
+        _operatorController->allowsObservation(zone->key.runId, false) &&
+        now - zone->receivedAt < CvSearchZone::kMaxAge) {
+        searchZone = normalizedBox(zone->box, zone->sourceSize, _format, _rotation, _mirrored);
+        if (!searchZone.isEmpty()) {
+            expiry = std::min(expiry, zone->receivedAt + CvSearchZone::kMaxAge);
+        }
+    }
+    if (expiry == CvObservationHistory::Clock::time_point::max()) {
+        _expiryTimer.stop();
+    } else {
+        _expiryTimer.start(std::chrono::ceil<std::chrono::milliseconds>(expiry - now));
+    }
+    if (_rectangles != rectangles || _tracking != tracking || _searchZone != searchZone) {
         _rectangles = std::move(rectangles);
         _tracking = tracking;
+        _searchZone = searchZone;
         emit overlayChanged();
     }
 }

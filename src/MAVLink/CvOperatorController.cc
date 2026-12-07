@@ -1,9 +1,10 @@
 #include "CvOperatorController.h"
 
-#include <array>
-#include <utility>
-
 #include <QtCore/QRandomGenerator>
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <utility>
 
 #include "CvObservations.h"
 #include "LinkInterface.h"
@@ -15,12 +16,16 @@ QGC_LOGGING_CATEGORY(CvOperatorLog, "Comms.CvOperator")
 
 namespace {
 constexpr auto kStateTimeoutMs = 1500;
-constexpr auto kRequestTimeoutMs = 3000;
 
 #ifdef MAVLINK_MSG_ID_CV_STATE
 static_assert(static_cast<int>(CV_APP_STATE_SEARCH) == CvOperatorController::Search);
 static_assert(static_cast<int>(CV_APP_STATE_TRACK) == CvOperatorController::Track);
 static_assert(static_cast<int>(CV_APP_STATE_MANUAL) == CvOperatorController::Manual);
+static_assert(static_cast<int>(CV_APP_STATE_MANUAL_DRAW) == CvOperatorController::Draw);
+static_assert(static_cast<int>(CV_APP_STATE_MANUAL_REFINE) == CvOperatorController::Refine);
+static_assert(static_cast<int>(CV_APP_STATE_MANUAL_CATCHUP) == CvOperatorController::Catchup);
+static_assert(static_cast<int>(CV_APP_STATE_MANUAL_FAILED) == CvOperatorController::ManualFailed);
+static_assert(static_cast<int>(CV_APP_STATE_MANUAL_TRACK) == CvOperatorController::ManualTrack);
 
 QString reasonText(uint8_t reason)
 {
@@ -49,6 +54,16 @@ QString reasonText(uint8_t reason)
             return CvOperatorController::tr("Tracker initialization failed");
         case CV_OPERATOR_REASON_REQUEST_EXPIRED:
             return CvOperatorController::tr("Request expired before it could be processed");
+        case CV_OPERATOR_REASON_INVALID_BOX:
+            return CvOperatorController::tr("The region is invalid for this frame");
+        case CV_OPERATOR_REASON_DRAW_EXPIRED:
+            return CvOperatorController::tr("Editing time expired");
+        case CV_OPERATOR_REASON_CANCELLED:
+            return CvOperatorController::tr("Manual attempt cancelled");
+        case CV_OPERATOR_REASON_REPLAY_ERROR:
+            return CvOperatorController::tr("Manual tracking failed");
+        case CV_OPERATOR_REASON_TEMPLATE_ERROR:
+            return CvOperatorController::tr("Could not save the drawn region");
         default:
             return CvOperatorController::tr("Unknown reason");
     }
@@ -84,7 +99,23 @@ CvOperatorController::CvOperatorController(QObject* parent)
 
 bool CvOperatorController::allowsObservation(quint64 runId, bool tracking) const
 {
-    return online() && runId == _runId && _mode == (tracking ? Track : Search);
+    return online() && runId == _runId && (tracking ? _mode == Track || _mode == ManualTrack : _mode == Search);
+}
+
+int CvOperatorController::drawRemainingMs() const
+{
+    return static_cast<int>(std::min<qint64>(
+        std::numeric_limits<int>::max(),
+        std::max<qint64>(0, std::chrono::ceil<std::chrono::milliseconds>(_drawDeadline - Clock::now()).count())));
+}
+
+bool CvOperatorController::interruptible() const
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    return _pending && _pending->action == CV_OPERATOR_ACTION_CONFIRM_LIVE && _pending->accepted;
+#else
+    return false;
+#endif
 }
 
 bool CvOperatorController::prepareSelection(VideoFrameIdentity identity, qsizetype index, const QRect& box,
@@ -126,7 +157,8 @@ void CvOperatorController::sendSelection()
         _finish(tr("Selection expired or CV mode changed"));
         return;
     }
-    _send(CV_OPERATOR_ACTION_SELECT_SEARCH, &*selection);
+    _send(CV_OPERATOR_ACTION_SELECT_SEARCH, 0, selection->identity.frameId, selection->box,
+          static_cast<uint8_t>(selection->index));
 #endif
 }
 
@@ -134,17 +166,82 @@ void CvOperatorController::stopTrack()
 {
 #ifdef MAVLINK_MSG_ID_CV_STATE
     if (remoteControlAllowed() && !waiting() && _mode == Track && _operationId != 0) {
-        _send(CV_OPERATOR_ACTION_STOP_TRACK);
+        _send(CV_OPERATOR_ACTION_STOP_TRACK, _operationId);
     }
 #endif
 }
 
-void CvOperatorController::_send(uint8_t action, const Selection* selection)
+void CvOperatorController::enterManual()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    if (remoteControlAllowed() && !waiting() && _mode == Search && !_sourceSize.isEmpty()) {
+        _send(CV_OPERATOR_ACTION_ENTER_MANUAL);
+    }
+#endif
+}
+
+void CvOperatorController::exitManual()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    if (remoteControlAllowed() && manualSession() && (!waiting() || interruptible())) {
+        _send(CV_OPERATOR_ACTION_EXIT_MANUAL, _operationId);
+    }
+#endif
+}
+
+void CvOperatorController::retryManual()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    if (remoteControlAllowed() && manualSession() && (!waiting() || interruptible()) &&
+        (_mode == Catchup || _mode == ManualTrack || _mode == ManualFailed)) {
+        _send(CV_OPERATOR_ACTION_CANCEL_MANUAL, _operationId);
+    }
+#endif
+}
+
+bool CvOperatorController::beginDraw(VideoFrameIdentity identity)
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    if (remoteControlAllowed() && manualSession() && !waiting() && _mode == Manual && identity.runId == _runId) {
+        return _send(CV_OPERATOR_ACTION_BEGIN_MANUAL, _operationId, identity.frameId);
+    }
+#else
+    Q_UNUSED(identity)
+#endif
+    return false;
+}
+
+bool CvOperatorController::saveTemplate(const QRect& box)
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    if (remoteControlAllowed() && manualSession() && !waiting() && _mode == Draw) {
+        return _send(CV_OPERATOR_ACTION_SAVE_TEMPLATE, _operationId, 0, box);
+    }
+#else
+    Q_UNUSED(box)
+#endif
+    return false;
+}
+
+bool CvOperatorController::confirmLive(VideoFrameIdentity identity, const QRect& box)
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    if (remoteControlAllowed() && manualSession() && !waiting() && _mode == Refine && identity.runId == _runId) {
+        return _send(CV_OPERATOR_ACTION_CONFIRM_LIVE, _operationId, identity.frameId, box);
+    }
+#else
+    Q_UNUSED(identity)
+    Q_UNUSED(box)
+#endif
+    return false;
+}
+
+bool CvOperatorController::_send(uint8_t action, quint64 operationId, quint64 frameId, const QRect& box, uint8_t index)
 {
 #ifdef MAVLINK_MSG_ID_CV_STATE
     if (!_source || !_link || !_link->isConnected() || !_link->mavlinkChannelIsSet()) {
         _offline();
-        return;
+        return false;
     }
     quint64 requestId = QRandomGenerator::global()->generate64();
     if (requestId == 0) {
@@ -152,8 +249,7 @@ void CvOperatorController::_send(uint8_t action, const Selection* selection)
     }
 
     std::array<uint16_t, 4> bbox{};
-    if (selection) {
-        const QRect& box = selection->box;
+    if (!box.isEmpty()) {
         bbox = {static_cast<uint16_t>(box.x()), static_cast<uint16_t>(box.y()),
                 static_cast<uint16_t>(box.x() + box.width()), static_cast<uint16_t>(box.y() + box.height())};
     }
@@ -161,19 +257,21 @@ void CvOperatorController::_send(uint8_t action, const Selection* selection)
     mavlink_message_t message{};
     mavlink_msg_cv_operator_request_pack_chan(sender, MAVLinkProtocol::getComponentId(), _link->mavlinkChannel(),
                                               &message, _runId, requestId, action, _source->first, _source->second,
-                                              selection ? selection->identity.frameId : 0,
-                                              selection ? 0 : _operationId, bbox.data(),
-                                              selection ? static_cast<uint8_t>(selection->index) : 0);
-    _pending = Pending{_runId, requestId};
+                                              frameId, operationId, bbox.data(), index);
+    _pending = Pending{_runId, requestId, action};
     _feedback = tr("Waiting for CV reply");
     _requestTimer.start();
-    qCDebug(CvOperatorLog) << "Sent CV operator request" << requestId << action << _runId
-                            << (selection ? selection->identity.frameId : 0);
+    qCDebug(CvOperatorLog) << "Sent CV operator request" << requestId << action << _runId << frameId;
     _link->sendMessageThreadSafe(message);
     emit requestChanged();
+    return true;
 #else
     Q_UNUSED(action)
-    Q_UNUSED(selection)
+    Q_UNUSED(operationId)
+    Q_UNUSED(frameId)
+    Q_UNUSED(box)
+    Q_UNUSED(index)
+    return false;
 #endif
 }
 
@@ -187,9 +285,11 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
     if (message.msgid == MAVLINK_MSG_ID_CV_STATE && message.len <= MAVLINK_MSG_ID_CV_STATE_LEN) {
         mavlink_cv_state_t state{};
         mavlink_msg_cv_state_decode(&message, &state);
-        if (state.state > CV_APP_STATE_MANUAL || state.remote_control_allowed > 1 ||
-            (state.operation_id && (state.state != CV_APP_STATE_TRACK || !state.remote_control_allowed)) ||
-            _previousRunId == state.run_id) {
+        if (state.state > CV_APP_STATE_MANUAL_TRACK || state.remote_control_allowed > 1 ||
+            (state.operation_id && (state.state == CV_APP_STATE_SEARCH || !state.remote_control_allowed)) ||
+            (state.state > CV_APP_STATE_MANUAL && !state.operation_id) ||
+            bool(state.source_width) != bool(state.source_height) ||
+            (state.remaining_ms && state.state != CV_APP_STATE_MANUAL_DRAW) || _previousRunId == state.run_id) {
             return;
         }
         if (_hasState && state.run_id == _runId) {
@@ -215,14 +315,20 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
             _disconnected = connect(link, &LinkInterface::disconnected, this, &CvOperatorController::_offline);
             _destroyed = connect(link, &QObject::destroyed, this, &CvOperatorController::_offline);
         }
+        const QSize size(state.source_width, state.source_height);
+        const QString failure = state.reason ? reasonText(state.reason) : QString();
         const bool changed = !online() || _runId != state.run_id || int(_mode) != state.state ||
-                             _remoteAllowed != bool(state.remote_control_allowed) || _operationId != state.operation_id;
+                             _remoteAllowed != bool(state.remote_control_allowed) ||
+                             _operationId != state.operation_id || _sourceSize != size || _stateFeedback != failure;
         _hasState = true;
         _runId = state.run_id;
         _stateSeq = state.state_seq;
         _mode = static_cast<Mode>(state.state);
         _remoteAllowed = state.remote_control_allowed;
         _operationId = state.operation_id;
+        _sourceSize = size;
+        _stateFeedback = failure;
+        _drawDeadline = Clock::now() + std::chrono::milliseconds(state.remaining_ms);
         _stateTimer.start();
         if (changed) {
             qCDebug(CvOperatorLog) << "CV state" << _runId << _mode << "remote" << _remoteAllowed
@@ -242,11 +348,12 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
         qCDebug(CvOperatorLog) << "CV operator result" << result.request_id << result.status << result.reason;
         switch (result.status) {
             case CV_OPERATOR_STATUS_ACCEPTED:
+                _pending->accepted = true;
                 _feedback = tr("Accepted · waiting for result");
                 emit requestChanged();
                 break;
             case CV_OPERATOR_STATUS_COMPLETED:
-                _finish(tr("Request completed"));
+                _finish(tr("Request completed"), true);
                 break;
             case CV_OPERATOR_STATUS_REJECTED:
                 _finish(tr("Rejected · %1").arg(reasonText(result.reason)));
@@ -264,12 +371,16 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
 #endif
 }
 
-void CvOperatorController::_finish(const QString& feedback)
+void CvOperatorController::_finish(const QString& feedback, bool completed)
 {
+    const bool hadRequest = waiting();
     _requestTimer.stop();
     _pending.reset();
     _feedback = feedback;
     emit requestChanged();
+    if (hadRequest) {
+        emit requestFinished(completed);
+    }
 }
 
 void CvOperatorController::_offline()

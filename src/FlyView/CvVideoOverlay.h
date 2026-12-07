@@ -14,6 +14,7 @@ class CvVideoOverlay : public QObject
     Q_PROPERTY(QVideoSink* videoSink READ videoSink WRITE setVideoSink NOTIFY videoSinkChanged)
     Q_PROPERTY(QVariantList rectangles READ rectangles NOTIFY overlayChanged)
     Q_PROPERTY(bool tracking READ tracking NOTIFY overlayChanged)
+    Q_PROPERTY(QRectF searchZone READ searchZone NOTIFY overlayChanged)
     Q_PROPERTY(CvOperatorController* operatorController READ operatorController WRITE setOperatorController
                NOTIFY operatorControllerChanged)
 
@@ -36,6 +37,8 @@ public:
     QVariantList rectangles() const { return _rectangles; }
 
     bool tracking() const { return _tracking; }
+
+    QRectF searchZone() const { return _searchZone; }
 
     std::optional<Hit> hitTest(QPointF normalizedPosition, bool* ambiguous = nullptr) const;
     Q_INVOKABLE bool hasSearchHit(QPointF normalizedPosition) const;
@@ -60,6 +63,7 @@ private:
     bool _mirrored = false;
     QTimer _expiryTimer;
     QVariantList _rectangles;
+    QRectF _searchZone;
     QList<Hit> _hits;
     CvOperatorController::Clock::time_point _expires;
     bool _tracking = false;

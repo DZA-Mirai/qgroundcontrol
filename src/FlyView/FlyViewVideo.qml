@@ -12,7 +12,7 @@ Item {
     property Item pipState: videoPipState
     property real topInset: 0
     readonly property bool mainVideo: pipState.state === pipState.fullState
-    readonly property bool editingVideo: !!cvDemo.item && cvDemo.item.drawingEnabled
+    readonly property bool editingVideo: !!cvDemo.item && (cvDemo.item.drawingEnabled || cvDemo.item.refiningEnabled)
     readonly property alias cvController: operatorController
     readonly property bool operatorDemo: !!videoStreaming.cvEditor && videoStreaming.cvEditor.demoEnabled
 
@@ -57,7 +57,8 @@ Item {
         useSmallFont:   _root.pipState.state !== _root.pipState.fullState
         visible:        QGroundControl.videoManager.isStreamSource || QGroundControl.videoManager.isUvc
         cvObservationsVisible: !cvDemo.item || cvDemo.item.observationsVisible
-        cvDrawingEnabled: _root.editingVideo
+        cvDrawingEnabled: !!cvDemo.item && cvDemo.item.drawingEnabled
+        cvRefiningEnabled: !!cvDemo.item && cvDemo.item.refiningEnabled
         cvController: !_root.operatorDemo && operatorController.active ? operatorController : null
     }
 

@@ -11,13 +11,14 @@ VideoOutput {
     property bool showCvOverlay: false
     property bool cvObservationsVisible: true
     property bool cvDrawingEnabled: false
+    property bool cvRefiningEnabled: false
     property rect cvViewport: Qt.rect(0, 0, width, height)
     property alias cvEditor: editor
     property CvOperatorController cvController: null
 
     function hasSearchHit(position: point): bool {
         const rect = contentRect
-        if (!cvBoxes.visible || !cvBoxes.item || rect.width <= 0 || rect.height <= 0 ||
+        if (!cvBoxes.item || !cvBoxes.item.showObservations || rect.width <= 0 || rect.height <= 0 ||
                 position.x < cvViewport.x || position.x > cvViewport.x + cvViewport.width ||
                 position.y < cvViewport.y || position.y > cvViewport.y + cvViewport.height) {
             return false
@@ -41,11 +42,13 @@ VideoOutput {
         id: cvBoxes
         anchors.fill: parent
         active: videoOutput.showCvOverlay
-        visible: videoOutput.cvObservationsVisible && QGroundControl.settingsManager.videoSettings.showCvOverlay.rawValue
 
         sourceComponent: Item {
+            id: graphics
             clip: true
             property alias overlay: cvOverlay
+            readonly property bool showObservations: videoOutput.cvObservationsVisible &&
+                QGroundControl.settingsManager.videoSettings.showCvOverlay.rawValue
 
             CvVideoOverlay {
                 id: cvOverlay
@@ -53,11 +56,38 @@ VideoOutput {
                 operatorController: videoOutput.cvController
             }
 
+            Canvas {
+                id: zoneOutline
+                objectName: "cvSearchZoneOutline"
+                anchors.fill: parent
+                readonly property rect videoRect: videoOutput.contentRect
+                readonly property rect zone: cvOverlay.searchZone
+                readonly property rect outline: Qt.rect(videoRect.x + zone.x * videoRect.width,
+                    videoRect.y + zone.y * videoRect.height, zone.width * videoRect.width,
+                    zone.height * videoRect.height)
+                visible: zone.width > 0 && zone.height > 0 &&
+                         QGroundControl.settingsManager.videoSettings.showCvSearchZone.rawValue
+                onOutlineChanged: requestPaint()
+                onVisibleChanged: requestPaint()
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (!visible)
+                        return
+                    ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.72)
+                    ctx.lineWidth = 1
+                    ctx.setLineDash([6, 4])
+                    ctx.strokeRect(outline.x, outline.y, outline.width, outline.height)
+                }
+            }
+
             Repeater {
                 model: cvOverlay.rectangles
 
                 Rectangle {
                     required property rect modelData
+                    objectName: "cvObservationBox"
+                    visible: graphics.showObservations
                     x: videoOutput.contentRect.x + modelData.x * videoOutput.contentRect.width
                     y: videoOutput.contentRect.y + modelData.y * videoOutput.contentRect.height
                     width: modelData.width * videoOutput.contentRect.width
@@ -72,6 +102,7 @@ VideoOutput {
 
     CvManualEditor {
         id: editor
+        controller: videoOutput.cvController
         liveSink: frozenLayer.active ? videoOutput.videoSink : null
         frozenSink: frozenLayer.item ? frozenLayer.item.sink : null
         videoWindow: frozenLayer.active ? videoOutput.Window.window : null
@@ -82,7 +113,8 @@ VideoOutput {
     Loader {
         id: frozenLayer
         anchors.fill: parent
-        active: videoOutput.showCvOverlay && editor.demoEnabled
+        active: videoOutput.showCvOverlay && (editor.demoEnabled ||
+                (!!videoOutput.cvController && videoOutput.cvController.manualSession))
 
         sourceComponent: Item {
             property alias sink: frozenOutput.videoSink
@@ -118,6 +150,7 @@ VideoOutput {
             CvRegionEditor {
                 editor: videoOutput.cvEditor
                 drawingEnabled: videoOutput.cvDrawingEnabled
+                refiningEnabled: videoOutput.cvRefiningEnabled
             }
         }
     }
@@ -125,7 +158,11 @@ VideoOutput {
     Connections {
         enabled: frozenLayer.active
         target: QGroundControl.videoManager
-        function onIsStreamSourceChanged() { editor.invalidate() }
+        function onIsStreamSourceChanged() {
+            editor.invalidate()
+            if (videoOutput.cvController && videoOutput.cvController.manualSession)
+                videoOutput.cvController.exitManual()
+        }
         function onDecodingChanged() {
             if (!QGroundControl.videoManager.decoding)
                 editor.invalidate()

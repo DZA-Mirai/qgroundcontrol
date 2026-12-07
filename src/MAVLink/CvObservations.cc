@@ -108,6 +108,25 @@ std::optional<std::pair<uint8_t, uint8_t>> cvMavlinkSource()
     return std::pair{static_cast<uint8_t>(system), static_cast<uint8_t>(component)};
 }
 
+#ifdef MAVLINK_MSG_ID_CV_SEARCH_ZONE
+static std::optional<CvSearchZone> decodeSearchZone(const mavlink_message_t& message)
+{
+    if (message.len > MAVLINK_MSG_ID_CV_SEARCH_ZONE_LEN) {
+        return std::nullopt;
+    }
+    mavlink_cv_search_zone_t packet{};
+    mavlink_msg_cv_search_zone_decode(&message, &packet);
+    const int left = packet.bbox[0], top = packet.bbox[1], right = packet.bbox[2], bottom = packet.bbox[3];
+    if (left >= right || top >= bottom || right > packet.source_width || bottom > packet.source_height) {
+        return std::nullopt;
+    }
+    return CvSearchZone{{packet.run_id, packet.frame_id},
+                        {packet.source_width, packet.source_height},
+                        {left, top, right - left, bottom - top},
+                        CvObservationHistory::Clock::now()};
+}
+#endif
+
 CvObservationReceiver::CvObservationReceiver()
 {
 #ifdef MAVLINK_MSG_ID_CV_OBSERVATION
@@ -117,8 +136,21 @@ CvObservationReceiver::CvObservationReceiver()
     }
     connect(MAVLinkProtocol::instance(), &MAVLinkProtocol::messageReceived, this,
             [this, source = *source](LinkInterface*, const mavlink_message_t& message) {
-                if (message.msgid != MAVLINK_MSG_ID_CV_OBSERVATION ||
-                    std::pair{message.sysid, message.compid} != source) {
+                if (std::pair{message.sysid, message.compid} != source) {
+                    return;
+                }
+#ifdef MAVLINK_MSG_ID_CV_SEARCH_ZONE
+                if (message.msgid == MAVLINK_MSG_ID_CV_SEARCH_ZONE) {
+                    const auto zone = decodeSearchZone(message);
+                    if (zone && (!_searchZone || _searchZone->key.runId != zone->key.runId ||
+                                 _searchZone->key.frameId < zone->key.frameId)) {
+                        _searchZone = zone;
+                        emit searchZoneReceived();
+                    }
+                    return;
+                }
+#endif
+                if (message.msgid != MAVLINK_MSG_ID_CV_OBSERVATION) {
                     return;
                 }
                 auto observation = CvObservation::decode(message);

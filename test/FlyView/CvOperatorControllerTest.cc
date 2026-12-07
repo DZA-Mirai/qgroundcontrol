@@ -1,16 +1,22 @@
 #include "CvOperatorControllerTest.h"
 
+#include <QtCore/QScopeGuard>
 #include <QtQml/QQmlComponent>
 #include <QtQml/QQmlEngine>
+#include <QtQuick/QQuickItem>
 #include <QtTest/QTest>
 
+#include "CvManualEditor.h"
 #include "CvOperatorController.h"
 #include "CvVideoOverlay.h"
+#include "Fact.h"
 #include "LinkInterface.h"
 #include "MAVLinkLib.h"
 #include "MAVLinkProtocol.h"
 #include "MultiVehicleManager.h"
+#include "SettingsManager.h"
 #include "UDPLink.h"
+#include "VideoSettings.h"
 
 using namespace std::chrono_literals;
 
@@ -51,11 +57,12 @@ private:
     QByteArray _outbound;
 };
 
-void sendState(TestLink& link, quint32 sequence, uint8_t mode = CV_APP_STATE_SEARCH,
-               bool remote = true, quint64 operation = 0, uint8_t system = 42)
+void sendState(TestLink& link, quint32 sequence, uint8_t mode = CV_APP_STATE_SEARCH, bool remote = true,
+               quint64 operation = 0, uint8_t system = 42, const QSize& size = {}, quint32 remaining = 0)
 {
     mavlink_message_t message{};
-    mavlink_msg_cv_state_pack(system, 191, &message, kRunId, sequence, mode, remote, operation);
+    mavlink_msg_cv_state_pack(system, 191, &message, kRunId, sequence, mode, remote, operation, remaining,
+                              size.isEmpty() ? 0 : size.width(), size.isEmpty() ? 0 : size.height(), 0);
     emit MAVLinkProtocol::instance()->messageReceived(&link, message);
 }
 
@@ -258,6 +265,192 @@ void CvOperatorControllerTest::_modeGatesOverlay()
     QVERIFY(controller.feedback().contains(QStringLiteral("ambiguous")));
 #else
     QSKIP("CV operator messages are unavailable in this dialect");
+#endif
+}
+
+void CvOperatorControllerTest::_manualEditorExchange()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    SharedLinkConfigurationPtr config = std::make_shared<UDPConfiguration>(QStringLiteral("CV test"));
+    TestLink link(config);
+    QVERIFY(link.allocate());
+    CvOperatorController controller;
+    const QSize size(160, 120);
+    sendState(link, 0, CV_APP_STATE_SEARCH, true, 0, 42, size);
+    controller.enterManual();
+    const auto enter = link.takeRequest();
+    QVERIFY(enter);
+    QCOMPARE(enter->action, CV_OPERATOR_ACTION_ENTER_MANUAL);
+    const auto operation = enter->request_id;
+    sendResult(link, operation, CV_OPERATOR_STATUS_COMPLETED);
+    sendState(link, 1, CV_APP_STATE_MANUAL, true, operation, 42, size);
+    QCOMPARE(controller.mode(), CvOperatorController::Manual);
+
+    QQuickWindow window;
+    QVideoSink live;
+    QVideoSink frozen;
+    CvManualEditor editor;
+    editor.setController(&controller);
+    editor.setVideoWindow(&window);
+    editor.setLiveSink(&live);
+    editor.setFrozenSink(&frozen);
+    editor.setViewport(QRectF(0, 0, 160, 120));
+    editor.setContentRect(editor.viewport());
+    const QImage image(size, QImage::Format_RGB32);
+    auto present = [&](quint64 frame) {
+        VideoFramePresentation::deliver(&live, QVideoFrame(image), {{kRunId, frame}});
+        emit window.afterSynchronizing();
+    };
+    present(kFrameId);
+    QVERIFY(!editor.frozen());
+    QVERIFY(editor.beginDrag(QPointF(20, 24), 4));
+    editor.drag(QPointF(80, 64));
+    editor.endDrag();
+    QVERIFY(editor.frozen() && frozen.videoFrame().isValid());
+    QVERIFY(!editor.canConfirm());
+    const auto begin = link.takeRequest();
+    QVERIFY(begin);
+    QCOMPARE(begin->action, CV_OPERATOR_ACTION_BEGIN_MANUAL);
+    QCOMPARE(begin->operation_id, operation);
+    QCOMPARE(begin->frame_id, kFrameId);
+    sendState(link, 2, CV_APP_STATE_MANUAL_DRAW, true, operation, 42, size, 10000);
+    sendResult(link, begin->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QVERIFY(editor.canConfirm());
+    QVERIFY(editor.remainingMs() > 9000);
+    QVERIFY(editor.submitDraw());
+    const auto done = link.takeRequest();
+    QVERIFY(done);
+    QCOMPARE(done->action, CV_OPERATOR_ACTION_SAVE_TEMPLATE);
+    QCOMPARE(done->bbox[0], 20);
+    QCOMPARE(done->bbox[2], 80);
+    QVERIFY(editor.frozen());
+    sendState(link, 3, CV_APP_STATE_MANUAL_REFINE, true, operation, 42, size);
+    sendResult(link, done->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QVERIFY(!editor.frozen() && !frozen.videoFrame().isValid());
+    QVERIFY(!editor.beginRefine(QPointF(40, 40)));  // The frozen frame cannot seed replay.
+    present(kFrameId + 5);
+    QVERIFY(editor.beginRefine(QPointF(40, 40)));
+    editor.moveRefine(QPointF(46, 45));
+    editor.endRefine();
+    QVERIFY(!controller.waiting() && !editor.refineHolding());
+    QVERIFY(!link.takeRequest());
+    QVERIFY(editor.beginRefine(QPointF(46, 45)));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.waiting(), 1300);
+    const auto confirm = link.takeRequest();
+    QVERIFY(confirm);
+    QCOMPARE(confirm->action, CV_OPERATOR_ACTION_CONFIRM_LIVE);
+    QCOMPARE(confirm->frame_id, kFrameId + 5);
+    QCOMPARE(confirm->bbox[0], 26);
+    QCOMPARE(confirm->bbox[2] - confirm->bbox[0], 60);
+    QCOMPARE(confirm->bbox[3] - confirm->bbox[1], 40);
+    sendResult(link, confirm->request_id, CV_OPERATOR_STATUS_ACCEPTED);
+    sendState(link, 4, CV_APP_STATE_MANUAL_CATCHUP, true, operation, 42, size);
+    QVERIFY(controller.interruptible());
+    controller.retryManual();
+    const auto retry = link.takeRequest();
+    QVERIFY(retry);
+    QCOMPARE(retry->action, CV_OPERATOR_ACTION_CANCEL_MANUAL);
+    sendState(link, 5, CV_APP_STATE_MANUAL, true, retry->request_id, 42, size);
+    sendResult(link, retry->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QVERIFY(editor.displayBox().isEmpty());
+    QVERIFY(editor.beginDrag(QPointF(35, 35), 4));
+    const auto second = link.takeRequest();
+    QVERIFY(second);
+    sendState(link, 6, CV_APP_STATE_MANUAL_DRAW, true, retry->request_id, 42, size, 30);
+    sendResult(link, second->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.frozen(), 450);
+    QVERIFY(!frozen.videoFrame().isValid());
+    controller.exitManual();
+    const auto exit = link.takeRequest();
+    QVERIFY(exit);
+    QCOMPARE(exit->action, CV_OPERATOR_ACTION_EXIT_MANUAL);
+#else
+    QSKIP("CV operator messages are unavailable in this dialect");
+#endif
+}
+
+void CvOperatorControllerTest::_zonePresentation()
+{
+#ifdef MAVLINK_MSG_ID_CV_SEARCH_ZONE
+    SharedLinkConfigurationPtr config = std::make_shared<UDPConfiguration>(QStringLiteral("CV test"));
+    TestLink link(config);
+    CvOperatorController controller;
+    QQuickWindow window;
+    QQmlEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/qml"));
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QGroundControl
+        import QGroundControl.FlyView
+        FlightDisplayViewVideoOutput { width: 960; height: 600; showCvOverlay: true }
+    )",
+                      QUrl());
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    QScopedPointer<QObject> output(
+        component.createWithInitialProperties({{QStringLiteral("cvController"), QVariant::fromValue(&controller)}}));
+    QVERIFY2(output, qPrintable(component.errorString()));
+    auto* sink = output->property("videoSink").value<QVideoSink*>();
+    auto* outline = output->findChild<QQuickItem*>(QStringLiteral("cvSearchZoneOutline"));
+    auto* overlay = output->findChild<CvVideoOverlay*>();
+    QVERIFY(sink && outline && overlay);
+    window.resize(1100, 600);
+    auto* videoItem = qobject_cast<QQuickItem*>(output.data());
+    QVERIFY(videoItem);
+    videoItem->setParentItem(window.contentItem());
+    window.show();
+    auto* video = SettingsManager::instance()->videoSettings();
+    auto* boxes = video->showCvOverlay();
+    auto* zone = video->showCvSearchZone();
+    auto* fit = video->videoFit();
+    const auto restore =
+        qScopeGuard([boxes, zone, fit, b = boxes->rawValue(), z = zone->rawValue(), f = fit->rawValue()] {
+            boxes->setRawValue(b);
+            zone->setRawValue(z);
+            fit->setRawValue(f);
+        });
+    fit->setRawValue(1);
+    zone->setRawValue(true);
+    boxes->setRawValue(false);
+    sendState(link, 0);
+    const uint16_t bbox[] = {960, 565, 1760, 965};
+    mavlink_message_t message{};
+    constexpr quint64 frame = kFrameId + 500;
+    mavlink_msg_cv_search_zone_pack(42, 191, &message, kRunId, frame + 1, 2720, 1530, bbox);
+    emit MAVLinkProtocol::instance() -> messageReceived(&link, message);
+    const QImage image(1920, 1080, QImage::Format_RGB32);
+    VideoFramePresentation::deliver(sink, QVideoFrame(image), {{kRunId, frame}});
+    QVERIFY(outline->isVisible());
+    QTRY_COMPARE(outline->property("outline").toRectF(), QRectF(280, 200, 400, 200));
+    sendObservation(link, frame, 0);
+    QVERIFY(!overlay->rectangles().isEmpty());
+    QVERIFY(!outline->parentItem()->property("showObservations").toBool());
+    zone->setRawValue(false);
+    boxes->setRawValue(true);
+    QVERIFY(!outline->isVisible());
+    QVERIFY(outline->parentItem()->property("showObservations").toBool());
+    zone->setRawValue(true);
+    output->setProperty("width", 1100);
+    fit->setRawValue(2);
+    QTRY_VERIFY(outline->property("outline").toRectF() != QRectF(280, 200, 400, 200));
+    const auto rect = output->property("contentRect").toRectF();
+    const auto normalized = overlay->searchZone();
+    const auto expected = QRectF(rect.x() + normalized.x() * rect.width(), rect.y() + normalized.y() * rect.height(),
+                                 normalized.width() * rect.width(), normalized.height() * rect.height());
+    QCOMPARE(outline->property("outline").toRectF(), expected);
+    sendState(link, 1, CV_APP_STATE_MANUAL, true, kFrameId);
+    QVERIFY(!outline->isVisible());
+    sendState(link, 2, CV_APP_STATE_TRACK, true, kFrameId);
+    QVERIFY(!outline->isVisible());
+    sendState(link, 3);
+    QVERIFY(outline->isVisible());
+    QTimer keepStateFresh;
+    quint32 stateSeq = 3;
+    connect(&keepStateFresh, &QTimer::timeout, this, [&] { sendState(link, ++stateSeq); });
+    keepStateFresh.start(300);
+    QTRY_VERIFY_WITH_TIMEOUT(!outline->isVisible(), 2300);
+    QVERIFY(controller.online());
+#else
+    QSKIP("CV search zone messages are unavailable in this dialect");
 #endif
 }
 

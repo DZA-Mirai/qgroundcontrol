@@ -10,4 +10,6 @@ private slots:
     void _stateWithoutVideo();
     void _requestWireAndOutcomes();
     void _modeGatesOverlay();
+    void _manualEditorExchange();
+    void _zonePresentation();
 };

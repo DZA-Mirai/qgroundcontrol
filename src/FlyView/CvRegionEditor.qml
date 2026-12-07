@@ -9,6 +9,7 @@ Item {
     id: root
     required property CvManualEditor editor
     required property bool drawingEnabled
+    property bool refiningEnabled: false
     readonly property rect area: editor.visibleVideo
     readonly property real handleSize: ScreenTools.defaultFontPixelHeight * 0.65
     readonly property real touchRadius: ScreenTools.defaultFontPixelHeight * 1.25
@@ -65,5 +66,22 @@ Item {
             root.editor.endDrag()
         }
         onCanceled: root.editor.cancelDrag()
+    }
+
+    MouseArea {
+        id: refineInput
+        objectName: "cvRefineInput"
+        anchors.fill: parent
+        enabled: root.refiningEnabled
+        acceptedButtons: Qt.LeftButton
+
+        function position(mouse: var): point {
+            return Qt.point(root.x + mouse.x, root.y + mouse.y)
+        }
+
+        onPressed: (mouse) => { mouse.accepted = root.editor.beginRefine(refineInput.position(mouse)) }
+        onPositionChanged: (mouse) => root.editor.moveRefine(refineInput.position(mouse))
+        onReleased: root.editor.endRefine()
+        onCanceled: root.editor.endRefine()
     }
 }

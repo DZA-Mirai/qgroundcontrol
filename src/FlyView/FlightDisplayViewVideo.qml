@@ -15,6 +15,7 @@ Item {
     property bool useSmallFont: true
     property bool cvObservationsVisible: true
     property bool cvDrawingEnabled: false
+    property bool cvRefiningEnabled: false
     property CvOperatorController cvController: null
     readonly property CvManualEditor cvEditor: videoStreamLoader.item ? videoStreamLoader.item.cvEditor : null
 
@@ -127,6 +128,7 @@ Item {
                 cvObservationsVisible: root.cvObservationsVisible
                 cvController: root.cvController
                 cvDrawingEnabled: root.cvDrawingEnabled
+                cvRefiningEnabled: root.cvRefiningEnabled
                 cvViewport: Qt.rect(Math.max(0, -videoStreamLoader.x), Math.max(0, -videoStreamLoader.y),
                                     Math.min(root.width, width), Math.min(root.height, height))
             }

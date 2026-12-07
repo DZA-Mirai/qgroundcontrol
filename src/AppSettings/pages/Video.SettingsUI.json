@@ -74,6 +74,10 @@
                 {
                     "setting": "videoSettings.showCvOverlay",
                     "showWhen": "isStreamSource"
+                },
+                {
+                    "setting": "videoSettings.showCvSearchZone",
+                    "showWhen": "isStreamSource"
                 }
             ]
         },

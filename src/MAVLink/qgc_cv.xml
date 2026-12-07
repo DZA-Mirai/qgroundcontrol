@@ -5,11 +5,22 @@
     <enum name="CV_APP_STATE">
       <entry value="0" name="CV_APP_STATE_SEARCH"><description>Overview detection.</description></entry>
       <entry value="1" name="CV_APP_STATE_TRACK"><description>Single-target visual tracking.</description></entry>
-      <entry value="2" name="CV_APP_STATE_MANUAL"><description>Local manual preview session.</description></entry>
+      <entry value="2" name="CV_APP_STATE_MANUAL"><description>Local manual preview or remote session waiting for its first gesture.</description></entry>
+      <entry value="3" name="CV_APP_STATE_MANUAL_DRAW"><description>Editing a rectangle on a retained source frame.</description></entry>
+      <entry value="4" name="CV_APP_STATE_MANUAL_REFINE"><description>Positioning a fixed-size rectangle on live video.</description></entry>
+      <entry value="5" name="CV_APP_STATE_MANUAL_CATCHUP"><description>Replaying source frames before handoff.</description></entry>
+      <entry value="6" name="CV_APP_STATE_MANUAL_FAILED"><description>Manual processing failed; retry or return to search.</description></entry>
+      <entry value="7" name="CV_APP_STATE_MANUAL_TRACK"><description>Single-target tracking started by manual selection.</description></entry>
     </enum>
     <enum name="CV_OPERATOR_ACTION">
       <entry value="1" name="CV_OPERATOR_ACTION_SELECT_SEARCH"><description>Select an exact published overview box.</description></entry>
       <entry value="2" name="CV_OPERATOR_ACTION_STOP_TRACK"><description>Stop the indicated tracking operation.</description></entry>
+      <entry value="3" name="CV_OPERATOR_ACTION_ENTER_MANUAL"><description>Enter manual mode and await the first drawing gesture.</description></entry>
+      <entry value="4" name="CV_OPERATOR_ACTION_BEGIN_MANUAL"><description>Retain the exact source frame at the first drawing gesture.</description></entry>
+      <entry value="5" name="CV_OPERATOR_ACTION_SAVE_TEMPLATE"><description>Copy the drawn rectangle and start live refinement.</description></entry>
+      <entry value="6" name="CV_OPERATOR_ACTION_CONFIRM_LIVE"><description>Start replay on the exact live frame and refined rectangle.</description></entry>
+      <entry value="7" name="CV_OPERATOR_ACTION_CANCEL_MANUAL"><description>Start another attempt in the same manual session.</description></entry>
+      <entry value="8" name="CV_OPERATOR_ACTION_EXIT_MANUAL"><description>End the manual session and resume search.</description></entry>
     </enum>
     <enum name="CV_OPERATOR_STATUS">
       <entry value="0" name="CV_OPERATOR_STATUS_ACCEPTED"><description>Operation started and a terminal result will follow.</description></entry>
@@ -31,6 +42,11 @@
       <entry value="10" name="CV_OPERATOR_REASON_AMBIGUOUS_BOX"/>
       <entry value="11" name="CV_OPERATOR_REASON_TRACKER_ERROR"/>
       <entry value="12" name="CV_OPERATOR_REASON_REQUEST_EXPIRED"/>
+      <entry value="13" name="CV_OPERATOR_REASON_INVALID_BOX"/>
+      <entry value="14" name="CV_OPERATOR_REASON_DRAW_EXPIRED"/>
+      <entry value="15" name="CV_OPERATOR_REASON_CANCELLED"/>
+      <entry value="16" name="CV_OPERATOR_REASON_REPLAY_ERROR"/>
+      <entry value="17" name="CV_OPERATOR_REASON_TEMPLATE_ERROR"/>
     </enum>
   </enums>
   <messages>
@@ -76,7 +92,11 @@
       <field type="uint8_t" name="state" enum="CV_APP_STATE">Current application mode.</field>
       <extensions/>
       <field type="uint8_t" name="remote_control_allowed">1 when the local preview is disabled, otherwise 0.</field>
-      <field type="uint64_t" name="operation_id">Request ID of the active remote tracking operation, or zero.</field>
+      <field type="uint64_t" name="operation_id">Request ID of the active remote operation or manual attempt, or zero.</field>
+      <field type="uint32_t" name="remaining_ms" units="ms">DRAW time remaining at publication, rounded up; zero outside DRAW.</field>
+      <field type="uint16_t" name="source_width" units="pix">Full source width, or zero before capture.</field>
+      <field type="uint16_t" name="source_height" units="pix">Full source height, or zero before capture.</field>
+      <field type="uint8_t" name="reason" enum="CV_OPERATOR_REASON">Reason for an automatic failure or expiry, otherwise zero.</field>
     </message>
     <message id="65305" name="CV_OPERATOR_REQUEST">
       <description>Addressed request for an operator action in the current CV run.</description>
@@ -86,9 +106,9 @@
       <field type="uint8_t" name="target_system">System ID of the CV peer.</field>
       <field type="uint8_t" name="target_component">Component ID of the CV peer.</field>
       <extensions/>
-      <field type="uint64_t" name="frame_id">SELECT_SEARCH: source frame of the selected observation.</field>
-      <field type="uint64_t" name="operation_id">STOP_TRACK: the original SELECT_SEARCH request ID.</field>
-      <field type="uint16_t[4]" name="bbox">SELECT_SEARCH: unmodified half-open xyxy box from CV_OBSERVATION.</field>
+      <field type="uint64_t" name="frame_id">Exact source frame for SELECT_SEARCH, BEGIN_MANUAL or CONFIRM_LIVE.</field>
+      <field type="uint64_t" name="operation_id">Active operation from CV_STATE for STOP_TRACK and actions within MANUAL.</field>
+      <field type="uint16_t[4]" name="bbox">Half-open xyxy box in full source pixels for SELECT_SEARCH, SAVE_TEMPLATE or CONFIRM_LIVE.</field>
       <field type="uint8_t" name="box_index">SELECT_SEARCH: index in the transmitted list of boxes.</field>
     </message>
     <message id="65306" name="CV_OPERATOR_RESULT">
@@ -99,6 +119,14 @@
       <field type="uint8_t" name="reason" enum="CV_OPERATOR_REASON">Reason if rejected or failed, otherwise zero.</field>
       <field type="uint8_t" name="target_system">System ID of the requester.</field>
       <field type="uint8_t" name="target_component">Component ID of the requester.</field>
+    </message>
+    <message id="65307" name="CV_SEARCH_ZONE">
+      <description>Current overview processing region, independent of observations.</description>
+      <field type="uint64_t" name="run_id">Run identifier shared with H.264 SEI.</field>
+      <field type="uint64_t" name="frame_id">Latest acquired source frame at publication.</field>
+      <field type="uint16_t" name="source_width" units="pix">Full source width.</field>
+      <field type="uint16_t" name="source_height" units="pix">Full source height.</field>
+      <field type="uint16_t[4]" name="bbox">Half-open xyxy region in full source pixels.</field>
     </message>
   </messages>
 </mavlink>
