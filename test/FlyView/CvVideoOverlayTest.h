@@ -12,4 +12,5 @@ private slots:
     void _cropAndOrientation();
     void _decodeObservation();
     void _presentationUpdates();
+    void _searchHitPreservesObservation();
 };

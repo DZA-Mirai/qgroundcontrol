@@ -87,6 +87,7 @@ Item {
         FlyViewVideo {
             id:         videoControl
             pipView:    _pipView
+            topInset:   toolbar.visible ? toolbar.height : 0
         }
 
         PipView {

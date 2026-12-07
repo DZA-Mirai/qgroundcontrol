@@ -17,6 +17,13 @@ class CvVideoOverlay : public QObject
 public:
     explicit CvVideoOverlay(QObject* parent = nullptr);
 
+    struct Hit
+    {
+        VideoFrameIdentity identity;
+        qsizetype boxIndex;
+        QRect sourceBox;
+    };
+
     QVideoSink* videoSink() const { return _sink; }
 
     void setVideoSink(QVideoSink* sink);
@@ -24,6 +31,9 @@ public:
     QVariantList rectangles() const { return _rectangles; }
 
     bool tracking() const { return _tracking; }
+
+    std::optional<Hit> hitTest(QPointF normalizedPosition) const;
+    Q_INVOKABLE bool hasSearchHit(QPointF normalizedPosition) const;
 
     static QRectF normalizedBox(QRect box, QSize sourceSize, const QVideoFrameFormat& format,
                                 QtVideo::Rotation rotation, bool mirrored);
@@ -42,5 +52,6 @@ private:
     bool _mirrored = false;
     QTimer _expiryTimer;
     QVariantList _rectangles;
+    QList<Hit> _hits;
     bool _tracking = false;
 };

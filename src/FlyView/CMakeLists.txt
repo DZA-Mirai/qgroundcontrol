@@ -5,7 +5,14 @@
 
 qt_add_library(FlyViewModule STATIC)
 
-target_sources(${CMAKE_PROJECT_NAME} PRIVATE CvVideoOverlay.cc CvVideoOverlay.h)
+target_sources(${CMAKE_PROJECT_NAME}
+    PRIVATE
+        CvManualEditor.cc
+        CvManualEditor.h
+        CvVideoGeometry.h
+        CvVideoOverlay.cc
+        CvVideoOverlay.h
+)
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 qt_add_qml_module(FlyViewModule
@@ -14,6 +21,8 @@ qt_add_qml_module(FlyViewModule
     RESOURCE_PREFIX /qml
     QML_FILES
         CustomGuidedActionsController.qml
+        CvOperatorDemo.qml
+        CvRegionEditor.qml
         DefaultChecklist.qml
         FixedWingChecklist.qml
         FlightDisplayViewDummy.qml

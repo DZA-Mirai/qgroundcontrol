@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 
@@ -11,6 +13,14 @@ Item {
     clip:   true
 
     property bool useSmallFont: true
+    property bool cvObservationsVisible: true
+    property bool cvDrawingEnabled: false
+    readonly property CvManualEditor cvEditor: videoStreamLoader.item ? videoStreamLoader.item.cvEditor : null
+
+    function hasSearchHit(position: point): bool {
+        const output = videoStreamLoader.item
+        return videoStreamLoader.visible && output && output.hasSearchHit(output.mapFromItem(root, position))
+    }
 
     property double _ar:                (cameraLoader.visible && cameraLoader.status === Loader.Ready)
                                             ? cameraLoader.item.implicitWidth / cameraLoader.item.implicitHeight
@@ -113,6 +123,10 @@ Item {
             id: videoOutputComponent
             FlightDisplayViewVideoOutput {
                 showCvOverlay: true
+                cvObservationsVisible: root.cvObservationsVisible
+                cvDrawingEnabled: root.cvDrawingEnabled
+                cvViewport: Qt.rect(Math.max(0, -videoStreamLoader.x), Math.max(0, -videoStreamLoader.y),
+                                    Math.min(root.width, width), Math.min(root.height, height))
             }
         }
         //-- UVC Video (USB Camera or Video Device)
@@ -209,7 +223,7 @@ Item {
         //-- Zoom
         PinchArea {
             id:             pinchZoom
-            enabled:        _hasZoom
+            enabled:        _hasZoom && !root.cvDrawingEnabled
             anchors.fill:   parent
             onPinchStarted: pinchZoom.zoom = 0
             onPinchUpdated: {

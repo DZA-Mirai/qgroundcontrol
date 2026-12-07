@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 
 import QGroundControl
@@ -8,6 +10,9 @@ Item {
 
     property Item pipView
     property Item pipState: videoPipState
+    property real topInset: 0
+    readonly property bool mainVideo: pipState.state === pipState.fullState
+    readonly property bool editingVideo: !!cvDemo.item && cvDemo.item.drawingEnabled
 
     PipState {
         id:         videoPipState
@@ -45,6 +50,8 @@ Item {
         anchors.fill:   parent
         useSmallFont:   _root.pipState.state !== _root.pipState.fullState
         visible:        QGroundControl.videoManager.isStreamSource || QGroundControl.videoManager.isUvc
+        cvObservationsVisible: !cvDemo.item || cvDemo.item.observationsVisible
+        cvDrawingEnabled: _root.editingVideo
     }
 
     QGCLabel {
@@ -85,7 +92,7 @@ Item {
     MouseArea {
         id:                         flyViewVideoMouseArea
         anchors.fill:               parent
-        enabled:                    pipState.state === pipState.fullState
+        enabled:                    _root.mainVideo && !_root.editingVideo
 
         property real _pressX:      0
         property real _pressY:      0
@@ -102,8 +109,11 @@ Item {
 
             property real clickX: 0
             property real clickY: 0
+            property bool cvSearchHit: false
 
             onTriggered: {
+                if (cvSearchHit && cvDemo.item && cvDemo.item.selectSearchBox())
+                    return
                 onScreenGimbalController.mouseClicked(clickX, clickY)
                 cameraTrackingController.mouseClicked(clickX, clickY)
             }
@@ -148,10 +158,17 @@ Item {
             } else {
                 singleClickTimer.clickX = mouse.x
                 singleClickTimer.clickY = mouse.y
+                singleClickTimer.cvSearchHit = !!cvDemo.item && cvDemo.item.canSelectSearchBox &&
+                                                  videoStreaming.hasSearchHit(Qt.point(mouse.x, mouse.y))
                 singleClickTimer.restart()
             }
             _dragging = false
         }
+    }
+
+    onEditingVideoChanged: {
+        if (editingVideo)
+            singleClickTimer.stop()
     }
 
     ProximityRadarVideoView{
@@ -162,5 +179,20 @@ Item {
     ObstacleDistanceOverlayVideo {
         id: obstacleDistance
         showText: pipState.state === pipState.fullState
+    }
+
+    Loader {
+        id: cvDemo
+        active: !!videoStreaming.cvEditor && videoStreaming.cvEditor.demoEnabled
+        visible: videoStreaming.visible
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: _root.mainVideo ? _root.topInset + ScreenTools.defaultFontPixelHeight / 2 : 0
+
+        sourceComponent: CvOperatorDemo {
+            editor: videoStreaming.cvEditor
+            primary: _root.mainVideo && _root.visible && videoStreaming.visible
+            decoding: QGroundControl.videoManager.decoding
+        }
     }
 }

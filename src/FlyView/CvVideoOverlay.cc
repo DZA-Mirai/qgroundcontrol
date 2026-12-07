@@ -1,31 +1,7 @@
 #include "CvVideoOverlay.h"
 
-#include <algorithm>
-
 #include "CvObservations.h"
-
-namespace {
-QRectF orient(QRectF rect, QtVideo::Rotation rotation, bool mirrored)
-{
-    switch (rotation) {
-        case QtVideo::Rotation::None:
-            break;
-        case QtVideo::Rotation::Clockwise90:
-            rect = {1 - rect.bottom(), rect.left(), rect.height(), rect.width()};
-            break;
-        case QtVideo::Rotation::Clockwise180:
-            rect.moveTo(1 - rect.right(), 1 - rect.bottom());
-            break;
-        case QtVideo::Rotation::Clockwise270:
-            rect = {rect.top(), 1 - rect.right(), rect.height(), rect.width()};
-            break;
-    }
-    if (mirrored) {
-        rect.moveLeft(1 - rect.right());
-    }
-    return rect;
-}
-}  // namespace
+#include "CvVideoGeometry.h"
 
 CvVideoOverlay::CvVideoOverlay(QObject* parent) : QObject(parent)
 {
@@ -71,39 +47,50 @@ void CvVideoOverlay::setVideoSink(QVideoSink* sink)
 QRectF CvVideoOverlay::normalizedBox(QRect box, QSize sourceSize, const QVideoFrameFormat& format,
                                      QtVideo::Rotation rotation, bool mirrored)
 {
-    const QSize videoSize = format.viewport().size();
-    // Stage 4C's sender crops to the largest even dimensions inside 1920×1080, without resizing.
-    const QSize expected(std::min(sourceSize.width(), 1920) & ~1, std::min(sourceSize.height(), 1080) & ~1);
-    if (videoSize.isEmpty() || videoSize != expected) {
-        return {};
-    }
-    const QPoint origin((sourceSize.width() - videoSize.width()) / 2, (sourceSize.height() - videoSize.height()) / 2);
-    box = box.intersected(QRect(origin, videoSize));
+    const QRect crop = CvVideoGeometry::sourceCrop(sourceSize, format.viewport().size());
+    box = box.intersected(crop);
     if (box.isEmpty()) {
         return {};
     }
 
-    QRectF normalized(qreal(box.x() - origin.x()) / videoSize.width(), qreal(box.y() - origin.y()) / videoSize.height(),
-                      qreal(box.width()) / videoSize.width(), qreal(box.height()) / videoSize.height());
-    if (format.scanLineDirection() == QVideoFrameFormat::BottomToTop) {
-        normalized.moveTop(1 - normalized.bottom());
+    const auto orientation = CvVideoGeometry::frameOrientation(format, rotation, mirrored);
+    return CvVideoGeometry::toDisplay(crop, QRectF(0, 0, 1, 1), orientation).mapRect(QRectF(box));
+}
+
+std::optional<CvVideoOverlay::Hit> CvVideoOverlay::hitTest(QPointF normalizedPosition) const
+{
+    std::optional<Hit> hit;
+    for (qsizetype i = 0; i < _hits.size(); ++i) {
+        if (_rectangles[i].toRectF().contains(normalizedPosition)) {
+            if (hit) {
+                return std::nullopt;
+            }
+            hit = _hits[i];
+        }
     }
-    normalized = orient(normalized, format.rotation(), format.isMirrored());
-    return orient(normalized, rotation, mirrored);
+    return hit;
+}
+
+bool CvVideoOverlay::hasSearchHit(QPointF normalizedPosition) const
+{
+    return !_tracking && hitTest(normalizedPosition).has_value();
 }
 
 void CvVideoOverlay::_updateOverlay()
 {
     QVariantList rectangles;
+    _hits.clear();
     bool tracking = false;
     const auto now = CvObservationHistory::Clock::now();
     const auto* entry = _frame ? CvObservationReceiver::instance()->history().select(*_frame, now) : nullptr;
     if (entry) {
         const auto& observation = entry->observation;
-        for (const QRect& box : observation.boxes) {
+        for (qsizetype index = 0; index < observation.boxes.size(); ++index) {
+            const QRect& box = observation.boxes[index];
             const QRectF rect = normalizedBox(box, observation.sourceSize, _format, _rotation, _mirrored);
             if (!rect.isEmpty()) {
                 rectangles.append(rect);
+                _hits.append(Hit{observation.key, index, box});
             }
         }
         tracking = observation.tracking;

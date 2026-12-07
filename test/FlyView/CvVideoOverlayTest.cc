@@ -1,6 +1,8 @@
 #include "CvVideoOverlayTest.h"
 
 #include <QtTest/QTest>
+#include <algorithm>
+#include <iterator>
 
 #include "CvObservations.h"
 #include "CvVideoOverlay.h"
@@ -179,6 +181,36 @@ void CvVideoOverlayTest::_presentationUpdates()
     VideoFramePresentation::deliver(&sink, trackedFrame, {{kRunId, kFrameId + 3}});
     QVERIFY(!overlay.rectangles().isEmpty());
     QTRY_VERIFY_WITH_TIMEOUT(overlay.rectangles().isEmpty(), 2500);
+#else
+    QSKIP("CV_OBSERVATION is unavailable in this dialect");
+#endif
+}
+
+void CvVideoOverlayTest::_searchHitPreservesObservation()
+{
+#ifdef MAVLINK_MSG_ID_CV_OBSERVATION
+    QVideoSink sink;
+    CvVideoOverlay overlay;
+    overlay.setVideoSink(&sink);
+    auto packet = wireObservation(kFrameId);
+    packet.run_id = kRunId + 1;
+    packet.box_count = 3;
+    const uint16_t boxes[] = {0, 0, 10, 10, 350, 200, 496, 304, 450, 250, 500, 310};
+    std::copy(std::begin(boxes), std::end(boxes), packet.boxes);
+    emit MAVLinkProtocol::instance() -> messageReceived(nullptr, encode(packet));
+
+    const QImage image(1920, 1080, QImage::Format_RGB32);
+    VideoFramePresentation::deliver(&sink, QVideoFrame(image), {{packet.run_id, kFrameId + 7}});
+    QCOMPARE(overlay.rectangles().size(), 2);
+    const auto hit = overlay.hitTest(QPointF(0.01, 0.01));
+    QVERIFY(hit);
+    QCOMPARE(hit->identity.runId, packet.run_id);
+    QCOMPARE(hit->identity.frameId, kFrameId);
+    QCOMPARE(hit->boxIndex, 1);
+    QCOMPARE(hit->sourceBox, QRect(350, 200, 146, 104));
+    QVERIFY(overlay.hasSearchHit(QPointF(0.01, 0.01)));
+    QVERIFY(!overlay.hasSearchHit(QPointF(0.035, 0.03)));
+    QVERIFY(!overlay.hasSearchHit(QPointF(0.5, 0.5)));
 #else
     QSKIP("CV_OBSERVATION is unavailable in this dialect");
 #endif
