@@ -92,9 +92,8 @@ const CvObservationHistory::Entry* CvObservationHistory::select(VideoFrameIdenti
     return nullptr;
 }
 
-CvObservationReceiver::CvObservationReceiver()
+std::optional<std::pair<uint8_t, uint8_t>> cvMavlinkSource()
 {
-#ifdef MAVLINK_MSG_ID_CV_OBSERVATION
     auto* const protocol = MAVLinkProtocol::instance();
     const auto source = qEnvironmentVariable("QGC_CV_MAVLINK_SOURCE", QStringLiteral("42:191")).split(u':');
     bool systemOk = false;
@@ -104,13 +103,22 @@ CvObservationReceiver::CvObservationReceiver()
     if (source.size() != 2 || !systemOk || !componentOk || system < 1 || system > 255 || component < 1 ||
         component > 255 || system == static_cast<uint>(protocol->getSystemId())) {
         qCWarning(CvObservationLog) << "QGC_CV_MAVLINK_SOURCE expects <sysid>:<compid> with a distinct system ID";
+        return std::nullopt;
+    }
+    return std::pair{static_cast<uint8_t>(system), static_cast<uint8_t>(component)};
+}
+
+CvObservationReceiver::CvObservationReceiver()
+{
+#ifdef MAVLINK_MSG_ID_CV_OBSERVATION
+    const auto source = cvMavlinkSource();
+    if (!source) {
         return;
     }
-
-    connect(protocol, &MAVLinkProtocol::messageReceived, this,
-            [this, system, component](LinkInterface*, const mavlink_message_t& message) {
-                if (message.msgid != MAVLINK_MSG_ID_CV_OBSERVATION || message.sysid != system ||
-                    message.compid != component) {
+    connect(MAVLinkProtocol::instance(), &MAVLinkProtocol::messageReceived, this,
+            [this, source = *source](LinkInterface*, const mavlink_message_t& message) {
+                if (message.msgid != MAVLINK_MSG_ID_CV_OBSERVATION ||
+                    std::pair{message.sysid, message.compid} != source) {
                     return;
                 }
                 auto observation = CvObservation::decode(message);

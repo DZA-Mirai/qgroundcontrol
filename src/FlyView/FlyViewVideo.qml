@@ -13,6 +13,12 @@ Item {
     property real topInset: 0
     readonly property bool mainVideo: pipState.state === pipState.fullState
     readonly property bool editingVideo: !!cvDemo.item && cvDemo.item.drawingEnabled
+    readonly property alias cvController: operatorController
+    readonly property bool operatorDemo: !!videoStreaming.cvEditor && videoStreaming.cvEditor.demoEnabled
+
+    CvOperatorController {
+        id: operatorController
+    }
 
     PipState {
         id:         videoPipState
@@ -52,6 +58,7 @@ Item {
         visible:        QGroundControl.videoManager.isStreamSource || QGroundControl.videoManager.isUvc
         cvObservationsVisible: !cvDemo.item || cvDemo.item.observationsVisible
         cvDrawingEnabled: _root.editingVideo
+        cvController: !_root.operatorDemo && operatorController.active ? operatorController : null
     }
 
     QGCLabel {
@@ -112,8 +119,11 @@ Item {
             property bool cvSearchHit: false
 
             onTriggered: {
-                if (cvSearchHit && cvDemo.item && cvDemo.item.selectSearchBox())
+                if (cvSearchHit) {
+                    if (cvDemo.item)
+                        cvDemo.item.selectSearchBox()
                     return
+                }
                 onScreenGimbalController.mouseClicked(clickX, clickY)
                 cameraTrackingController.mouseClicked(clickX, clickY)
             }
@@ -160,7 +170,14 @@ Item {
                 singleClickTimer.clickY = mouse.y
                 singleClickTimer.cvSearchHit = !!cvDemo.item && cvDemo.item.canSelectSearchBox &&
                                                   videoStreaming.hasSearchHit(Qt.point(mouse.x, mouse.y))
-                singleClickTimer.restart()
+                if (singleClickTimer.cvSearchHit && cvDemo.item.networked &&
+                        !QGroundControl.multiVehicleManager.activeVehicle && !QGroundControl.videoManager.fullScreen) {
+                    // The stock fullscreen toggle cannot enter fullscreen without a Vehicle.
+                    singleClickTimer.stop()
+                    cvDemo.item.selectSearchBox()
+                } else {
+                    singleClickTimer.restart()
+                }
             }
             _dragging = false
         }
@@ -183,8 +200,8 @@ Item {
 
     Loader {
         id: cvDemo
-        active: !!videoStreaming.cvEditor && videoStreaming.cvEditor.demoEnabled
-        visible: videoStreaming.visible
+        active: _root.operatorDemo || operatorController.active
+        visible: _root.operatorDemo ? videoStreaming.visible : QGroundControl.videoManager.hasVideo
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: _root.mainVideo ? _root.topInset + ScreenTools.defaultFontPixelHeight / 2 : 0
@@ -193,6 +210,7 @@ Item {
             editor: videoStreaming.cvEditor
             primary: _root.mainVideo && _root.visible && videoStreaming.visible
             decoding: QGroundControl.videoManager.decoding
+            controller: _root.operatorDemo ? null : operatorController
         }
     }
 }

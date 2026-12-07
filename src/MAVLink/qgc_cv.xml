@@ -1,6 +1,38 @@
 <?xml version="1.0"?>
 <mavlink>
   <include>all.xml</include>
+  <enums>
+    <enum name="CV_APP_STATE">
+      <entry value="0" name="CV_APP_STATE_SEARCH"><description>Overview detection.</description></entry>
+      <entry value="1" name="CV_APP_STATE_TRACK"><description>Single-target visual tracking.</description></entry>
+      <entry value="2" name="CV_APP_STATE_MANUAL"><description>Local manual preview session.</description></entry>
+    </enum>
+    <enum name="CV_OPERATOR_ACTION">
+      <entry value="1" name="CV_OPERATOR_ACTION_SELECT_SEARCH"><description>Select an exact published overview box.</description></entry>
+      <entry value="2" name="CV_OPERATOR_ACTION_STOP_TRACK"><description>Stop the indicated tracking operation.</description></entry>
+    </enum>
+    <enum name="CV_OPERATOR_STATUS">
+      <entry value="0" name="CV_OPERATOR_STATUS_ACCEPTED"><description>Operation started and a terminal result will follow.</description></entry>
+      <entry value="1" name="CV_OPERATOR_STATUS_COMPLETED"><description>Operation completed.</description></entry>
+      <entry value="2" name="CV_OPERATOR_STATUS_REJECTED"><description>Request rejected before execution.</description></entry>
+      <entry value="3" name="CV_OPERATOR_STATUS_FAILED"><description>Operation failed after validation.</description></entry>
+    </enum>
+    <enum name="CV_OPERATOR_REASON">
+      <entry value="0" name="CV_OPERATOR_REASON_NONE"/>
+      <entry value="1" name="CV_OPERATOR_REASON_LOCAL_PREVIEW"/>
+      <entry value="2" name="CV_OPERATOR_REASON_WRONG_RUN"/>
+      <entry value="3" name="CV_OPERATOR_REASON_UNSUPPORTED_ACTION"/>
+      <entry value="4" name="CV_OPERATOR_REASON_INVALID_REQUEST"/>
+      <entry value="5" name="CV_OPERATOR_REASON_BUSY"/>
+      <entry value="6" name="CV_OPERATOR_REASON_INVALID_STATE"/>
+      <entry value="7" name="CV_OPERATOR_REASON_OBSERVATION_EXPIRED"/>
+      <entry value="8" name="CV_OPERATOR_REASON_FRAME_EXPIRED"/>
+      <entry value="9" name="CV_OPERATOR_REASON_BOX_MISMATCH"/>
+      <entry value="10" name="CV_OPERATOR_REASON_AMBIGUOUS_BOX"/>
+      <entry value="11" name="CV_OPERATOR_REASON_TRACKER_ERROR"/>
+      <entry value="12" name="CV_OPERATOR_REASON_REQUEST_EXPIRED"/>
+    </enum>
+  </enums>
   <messages>
     <message id="65300" name="CV_TEST_OBSERVATION">
       <description>Synthetic observation for the QGC CV transport experiment.</description>
@@ -36,6 +68,37 @@
       <field type="uint8_t" name="box_count">Number of valid boxes, from 0 to 24. Zero means an empty overview or no valid tracking box.</field>
       <field type="uint8_t" name="truncated">1 if additional valid overview boxes did not fit, otherwise 0.</field>
       <field type="uint16_t[96]" name="boxes">Up to 24 half-open xyxy boxes in source pixels, clipped to the source and rounded outward. The index is local to this message. Unused entries are zero.</field>
+    </message>
+    <message id="65304" name="CV_STATE">
+      <description>Authoritative CV application state. Sent periodically and on changes.</description>
+      <field type="uint64_t" name="run_id">Run identifier shared with H.264 SEI.</field>
+      <field type="uint32_t" name="state_seq">State publication sequence modulo 2^32.</field>
+      <field type="uint8_t" name="state" enum="CV_APP_STATE">Current application mode.</field>
+      <extensions/>
+      <field type="uint8_t" name="remote_control_allowed">1 when the local preview is disabled, otherwise 0.</field>
+      <field type="uint64_t" name="operation_id">Request ID of the active remote tracking operation, or zero.</field>
+    </message>
+    <message id="65305" name="CV_OPERATOR_REQUEST">
+      <description>Addressed request for an operator action in the current CV run.</description>
+      <field type="uint64_t" name="run_id">Expected CV run identifier.</field>
+      <field type="uint64_t" name="request_id">Nonzero request identifier. Retries use the same identifier and payload.</field>
+      <field type="uint8_t" name="action" enum="CV_OPERATOR_ACTION">Operator action.</field>
+      <field type="uint8_t" name="target_system">System ID of the CV peer.</field>
+      <field type="uint8_t" name="target_component">Component ID of the CV peer.</field>
+      <extensions/>
+      <field type="uint64_t" name="frame_id">SELECT_SEARCH: source frame of the selected observation.</field>
+      <field type="uint64_t" name="operation_id">STOP_TRACK: the original SELECT_SEARCH request ID.</field>
+      <field type="uint16_t[4]" name="bbox">SELECT_SEARCH: unmodified half-open xyxy box from CV_OBSERVATION.</field>
+      <field type="uint8_t" name="box_index">SELECT_SEARCH: index in the transmitted list of boxes.</field>
+    </message>
+    <message id="65306" name="CV_OPERATOR_RESULT">
+      <description>Addressed progress or terminal result of an operator request.</description>
+      <field type="uint64_t" name="run_id">Run identifier from the request.</field>
+      <field type="uint64_t" name="request_id">Identifier of the request.</field>
+      <field type="uint8_t" name="status" enum="CV_OPERATOR_STATUS">Progress or terminal result.</field>
+      <field type="uint8_t" name="reason" enum="CV_OPERATOR_REASON">Reason if rejected or failed, otherwise zero.</field>
+      <field type="uint8_t" name="target_system">System ID of the requester.</field>
+      <field type="uint8_t" name="target_component">Component ID of the requester.</field>
     </message>
   </messages>
 </mavlink>

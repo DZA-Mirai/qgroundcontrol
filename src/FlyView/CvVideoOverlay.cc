@@ -44,6 +44,22 @@ void CvVideoOverlay::setVideoSink(QVideoSink* sink)
     emit videoSinkChanged();
 }
 
+void CvVideoOverlay::setOperatorController(CvOperatorController* controller)
+{
+    if (_operatorController == controller) {
+        return;
+    }
+    if (_operatorController) {
+        disconnect(_operatorController, nullptr, this, nullptr);
+    }
+    _operatorController = controller;
+    if (_operatorController) {
+        connect(controller, &CvOperatorController::stateChanged, this, &CvVideoOverlay::_updateOverlay);
+    }
+    _updateOverlay();
+    emit operatorControllerChanged();
+}
+
 QRectF CvVideoOverlay::normalizedBox(QRect box, QSize sourceSize, const QVideoFrameFormat& format,
                                      QtVideo::Rotation rotation, bool mirrored)
 {
@@ -57,12 +73,15 @@ QRectF CvVideoOverlay::normalizedBox(QRect box, QSize sourceSize, const QVideoFr
     return CvVideoGeometry::toDisplay(crop, QRectF(0, 0, 1, 1), orientation).mapRect(QRectF(box));
 }
 
-std::optional<CvVideoOverlay::Hit> CvVideoOverlay::hitTest(QPointF normalizedPosition) const
+std::optional<CvVideoOverlay::Hit> CvVideoOverlay::hitTest(QPointF normalizedPosition, bool* ambiguous) const
 {
     std::optional<Hit> hit;
     for (qsizetype i = 0; i < _hits.size(); ++i) {
         if (_rectangles[i].toRectF().contains(normalizedPosition)) {
             if (hit) {
+                if (ambiguous) {
+                    *ambiguous = true;
+                }
                 return std::nullopt;
             }
             hit = _hits[i];
@@ -76,6 +95,20 @@ bool CvVideoOverlay::hasSearchHit(QPointF normalizedPosition) const
     return !_tracking && hitTest(normalizedPosition).has_value();
 }
 
+bool CvVideoOverlay::prepareSearchHit(QPointF normalizedPosition) const
+{
+    if (!_operatorController || _tracking) {
+        return false;
+    }
+    bool ambiguous = false;
+    const auto hit = hitTest(normalizedPosition, &ambiguous);
+    if (ambiguous) {
+        _operatorController->prepareAmbiguousSelection();
+        return true;
+    }
+    return hit && _operatorController->prepareSelection(hit->identity, hit->boxIndex, hit->sourceBox, _expires);
+}
+
 void CvVideoOverlay::_updateOverlay()
 {
     QVariantList rectangles;
@@ -83,7 +116,8 @@ void CvVideoOverlay::_updateOverlay()
     bool tracking = false;
     const auto now = CvObservationHistory::Clock::now();
     const auto* entry = _frame ? CvObservationReceiver::instance()->history().select(*_frame, now) : nullptr;
-    if (entry) {
+    if (entry && (!_operatorController || _operatorController->allowsObservation(entry->observation.key.runId,
+                                                                                entry->observation.tracking))) {
         const auto& observation = entry->observation;
         for (qsizetype index = 0; index < observation.boxes.size(); ++index) {
             const QRect& box = observation.boxes[index];
@@ -98,8 +132,8 @@ void CvVideoOverlay::_updateOverlay()
 
     if (!rectangles.isEmpty()) {
         // Also expire when video stops on the last frame and no more packets arrive.
-        const auto remaining = entry->receivedAt + CvObservationHistory::kMaxAge - now;
-        _expiryTimer.start(std::chrono::ceil<std::chrono::milliseconds>(remaining));
+        _expires = entry->receivedAt + CvObservationHistory::kMaxAge;
+        _expiryTimer.start(std::chrono::ceil<std::chrono::milliseconds>(_expires - now));
     } else {
         _expiryTimer.stop();
     }

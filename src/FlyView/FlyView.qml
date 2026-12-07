@@ -90,6 +90,18 @@ Item {
             topInset:   toolbar.visible ? toolbar.height : 0
         }
 
+        CvOperatorDemo {
+            visible: videoControl.cvController.active && !QGroundControl.videoManager.hasVideo
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: videoControl.topInset + ScreenTools.defaultFontPixelHeight / 2
+            z: QGroundControl.zOrderWidgets
+            editor: null
+            primary: true
+            decoding: false
+            controller: videoControl.cvController
+        }
+
         PipView {
             id:                     _pipView
             anchors.left:           parent.left

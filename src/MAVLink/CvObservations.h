@@ -4,9 +4,12 @@
 #include <QtCore/QObject>
 #include <QtCore/QRect>
 #include <chrono>
+#include <utility>
 
 #include "MAVLinkMessageType.h"
 #include "VideoFramePresentation.h"
+
+std::optional<std::pair<uint8_t, uint8_t>> cvMavlinkSource();
 
 struct CvObservation
 {

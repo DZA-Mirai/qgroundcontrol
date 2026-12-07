@@ -8,20 +8,26 @@ import QGroundControl.Controls
 
 Rectangle {
     id: root
-    objectName: "cvOperatorDemo"
+    objectName: networked ? "cvOperatorPanel" : "cvOperatorDemo"
     required property CvManualEditor editor
     required property bool primary
     required property bool decoding
+    property CvOperatorController controller: null
+    readonly property bool networked: controller !== null
 
     enum Phase { Search, Track, Manual, Draw, Refine, Catchup, Waiting, Unavailable }
     property int phase: decoding ? CvOperatorDemo.Search : CvOperatorDemo.Unavailable
+    readonly property int displayPhase: networked ? (controller.online ? controller.mode : CvOperatorDemo.Unavailable) : phase
     property bool drawExpired: false
-    readonly property bool observationsVisible: phase === CvOperatorDemo.Search
+    readonly property bool observationsVisible: networked || phase === CvOperatorDemo.Search
     readonly property bool manualPhase: phase >= CvOperatorDemo.Manual && phase <= CvOperatorDemo.Catchup
-    readonly property bool drawingEnabled: primary && decoding &&
+    readonly property bool drawingEnabled: !networked && primary && decoding &&
                                            (phase === CvOperatorDemo.Manual || phase === CvOperatorDemo.Draw)
-    readonly property bool canSelectSearchBox: primary && decoding && observationsVisible
-    readonly property int drawTenths: Math.ceil(editor.remainingMs / 100)
+    readonly property bool canSelectSearchBox: primary && decoding && (networked
+                                               ? controller.remoteControlAllowed && !controller.waiting &&
+                                                 controller.mode === CvOperatorController.Search
+                                               : observationsVisible)
+    readonly property int drawTenths: editor ? Math.ceil(editor.remainingMs / 100) : 0
     property real refineFraction: 0
 
     implicitWidth: controls.implicitWidth + 2 * padding
@@ -40,14 +46,14 @@ Rectangle {
     }
 
     function enterManual(): bool {
-        if (!canSelectSearchBox)
+        if (networked || !canSelectSearchBox)
             return false
         setIdle(CvOperatorDemo.Manual)
         return true
     }
 
     function confirmDraw(): bool {
-        if (phase !== CvOperatorDemo.Draw || !editor.canConfirm)
+        if (networked || phase !== CvOperatorDemo.Draw || !editor.canConfirm)
             return false
         phase = CvOperatorDemo.Refine
         editor.resumeVideo()
@@ -58,6 +64,10 @@ Rectangle {
     }
 
     function selectSearchBox(): bool {
+        if (networked) {
+            controller.sendSelection()
+            return true
+        }
         if (!canSelectSearchBox)
             return false
         drawExpired = false
@@ -67,16 +77,17 @@ Rectangle {
     }
 
     onPrimaryChanged: {
-        if (!primary && manualPhase)
+        if (!networked && !primary && manualPhase)
             setIdle(CvOperatorDemo.Search)
     }
     onDecodingChanged: {
-        if (editor)
+        if (!networked && editor)
             setIdle(decoding ? CvOperatorDemo.Search : CvOperatorDemo.Unavailable)
     }
 
     Connections {
         target: root.editor
+        enabled: !root.networked
         function onFrozenChanged() {
             if (root.editor.frozen && root.phase === CvOperatorDemo.Manual)
                 root.phase = CvOperatorDemo.Draw
@@ -88,7 +99,7 @@ Rectangle {
 
     Timer {
         id: advance
-        interval: root.phase === CvOperatorDemo.Refine ? root.editor.refineDuration :
+        interval: root.phase === CvOperatorDemo.Refine && root.editor ? root.editor.refineDuration :
                   root.phase === CvOperatorDemo.Catchup ? 900 : 600
         onTriggered: {
             if (root.phase === CvOperatorDemo.Refine) {
@@ -105,7 +116,7 @@ Rectangle {
         target: root
         property: "refineFraction"
         to: 0
-        duration: root.editor.refineDuration
+        duration: root.editor ? root.editor.refineDuration : 0
     }
 
     ColumnLayout {
@@ -118,46 +129,55 @@ Rectangle {
             spacing: root.padding
 
             QGCLabel {
+                objectName: "cvOperatorMode"
                 color: "white"
                 font.bold: true
                 font.pointSize: root.primary ? ScreenTools.defaultFontPointSize : ScreenTools.smallFontPointSize
                 text: {
                     const status = [qsTr("Search"), qsTr("Track"), qsTr("Manual"), qsTr("Draw region"), qsTr("Refine"),
-                                    qsTr("Catch up"), qsTr("Waiting"), qsTr("CV offline")][root.phase]
+                                    qsTr("Catch up"), qsTr("Waiting"), qsTr("CV offline")][root.displayPhase]
+                    if (root.networked)
+                        return root.controller.online ? qsTr("CV · %1").arg(status) : status
                     return qsTr("CV demo · %1").arg(status)
                 }
             }
 
             QGCLabel {
                 color: "white"
-                visible: root.primary && (root.phase === CvOperatorDemo.Draw || root.phase === CvOperatorDemo.Refine)
+                visible: !root.networked && root.primary && (root.phase === CvOperatorDemo.Draw || root.phase === CvOperatorDemo.Refine)
                 text: qsTr("%1 s").arg((root.phase === CvOperatorDemo.Draw
                                       ? root.drawTenths / 10
-                                      : root.editor.refineDuration * root.refineFraction / 1000).toFixed(1))
+                                      : (root.editor ? root.editor.refineDuration : 0) * root.refineFraction / 1000).toFixed(1))
             }
 
             QGCButton {
                 objectName: "cvSearchMode"
                 visible: root.primary
-                enabled: root.decoding
-                primary: root.phase === CvOperatorDemo.Search
+                enabled: root.networked ? root.controller.remoteControlAllowed && !root.controller.waiting &&
+                                            root.controller.mode === CvOperatorController.Track : root.decoding
+                primary: root.displayPhase === CvOperatorDemo.Search
                 text: qsTr("Search")
-                onClicked: root.setIdle(CvOperatorDemo.Search)
+                onClicked: {
+                    if (root.networked)
+                        root.controller.stopTrack()
+                    else
+                        root.setIdle(CvOperatorDemo.Search)
+                }
             }
 
             QGCButton {
                 objectName: "cvManualRegion"
                 visible: root.primary
-                enabled: root.canSelectSearchBox
-                primary: root.manualPhase
-                text: qsTr("Manual")
+                enabled: !root.networked && root.canSelectSearchBox
+                primary: !root.networked && root.manualPhase
+                text: root.networked ? qsTr("Manual unavailable") : qsTr("Manual")
                 onClicked: root.enterManual()
             }
 
             QGCButton {
                 objectName: "cvConfirmRegion"
-                visible: root.primary && root.phase === CvOperatorDemo.Draw
-                enabled: root.editor.canConfirm
+                visible: !root.networked && root.primary && root.phase === CvOperatorDemo.Draw
+                enabled: !!root.editor && root.editor.canConfirm
                 text: qsTr("Done")
                 primary: true
                 onClicked: root.confirmDraw()
@@ -165,16 +185,30 @@ Rectangle {
 
             QGCButton {
                 objectName: "cvCancelRegion"
-                visible: root.primary && (root.phase === CvOperatorDemo.Waiting || root.manualPhase)
+                visible: !root.networked && root.primary && (root.phase === CvOperatorDemo.Waiting || root.manualPhase)
                 text: qsTr("Cancel")
                 onClicked: root.setIdle(CvOperatorDemo.Search)
             }
         }
 
         QGCLabel {
-            visible: root.primary && (root.drawExpired || root.phase === CvOperatorDemo.Manual)
+            visible: !root.networked && root.primary && (root.drawExpired || root.phase === CvOperatorDemo.Manual)
             color: "white"
             text: root.drawExpired ? qsTr("Editing time expired") : qsTr("Draw a region on the video")
+        }
+
+        QGCLabel {
+            objectName: "cvOperatorAccess"
+            visible: root.networked && root.controller.online && !root.controller.remoteControlAllowed
+            color: "white"
+            text: qsTr("Local preview has control")
+        }
+
+        QGCLabel {
+            objectName: "cvOperatorFeedback"
+            visible: root.networked && root.primary && text.length > 0
+            color: "white"
+            text: root.networked ? root.controller.feedback : ""
         }
     }
 }

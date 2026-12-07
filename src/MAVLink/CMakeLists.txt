@@ -7,6 +7,8 @@ target_sources(
     ${CMAKE_PROJECT_NAME}
     PRIVATE CvObservations.cc
             CvObservations.h
+            CvOperatorController.cc
+            CvOperatorController.h
             ImageProtocolManager.cc
             ImageProtocolManager.h
             MAVLinkFTP.cc

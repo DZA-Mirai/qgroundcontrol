@@ -13,6 +13,7 @@ VideoOutput {
     property bool cvDrawingEnabled: false
     property rect cvViewport: Qt.rect(0, 0, width, height)
     property alias cvEditor: editor
+    property CvOperatorController cvController: null
 
     function hasSearchHit(position: point): bool {
         const rect = contentRect
@@ -21,8 +22,9 @@ VideoOutput {
                 position.y < cvViewport.y || position.y > cvViewport.y + cvViewport.height) {
             return false
         }
-        return cvBoxes.item.overlay.hasSearchHit(Qt.point((position.x - rect.x) / rect.width,
-                                                          (position.y - rect.y) / rect.height))
+        const normalized = Qt.point((position.x - rect.x) / rect.width, (position.y - rect.y) / rect.height)
+        return cvController ? cvBoxes.item.overlay.prepareSearchHit(normalized)
+                            : cvBoxes.item.overlay.hasSearchHit(normalized)
     }
 
     // Do NOT set `orientation` here — VideoOutput composes orientation on top of the
@@ -48,6 +50,7 @@ VideoOutput {
             CvVideoOverlay {
                 id: cvOverlay
                 videoSink: videoOutput.videoSink
+                operatorController: videoOutput.cvController
             }
 
             Repeater {
