@@ -11,6 +11,14 @@ Instructions for AI coding agents (Codex, Claude Code, etc.) working on QGroundC
 - [.github/ci-overview.md](.github/ci-overview.md) — CI workflow/action/script layout and conventions
 - [.pre-commit-config.yaml](.pre-commit-config.yaml) — All enforced linters (clang-format, clang-tidy, ruff, pyright, shellcheck, actionlint, zizmor, qmllint, clazy, vehicle-null-check, check-no-qassert, check-no-qtest-ignore-message)
 
+## CV fork
+
+The CV operator panel consumes the custom dialect in [src/MAVLink/qgc_cv.xml](src/MAVLink/qgc_cv.xml)
+without requiring a Vehicle. For wiring or protocol changes, review the
+[CV operator tests](test/FlyView/CvOperatorControllerTest.cc) and the
+[fork dialect notes](docs/en/qgc-dev-guide/custom_build/mavlink.md#cv-fork).
+The CV repository `jetson-cv-tracking` contains the operator setup and maintenance instructions.
+
 ## Golden Rules (enforced — violations fail CI)
 
 These are the non-negotiables. The first four are QGC's core architecture patterns; the rest are

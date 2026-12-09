@@ -20,3 +20,15 @@ To modify the version of MAVLink used by QGC:
   ```cmake
   set(CPM_mavlink_SOURCE "/path/to/your/custom/mavlink")
   ```
+
+## CV fork
+
+The CV fork keeps `src/MAVLink/qgc_cv.xml` as the source of the CV dialect.
+It includes upstream `all.xml`. With the default `all` and MAVLink 2 settings,
+the QGC build generates the headers, and the `qgc_cv_mavlink_python` target
+produces the Python module. The separate `jetson-cv-tracking` repository packages
+that module. See its README sections **QGC and the generated Python dialect**
+and **QGC operator setup** for artifact maintenance and setup of the CPU video
+path, CV Overlay, CV Search Zone and UDP Comm Link. The CV operator path works
+without a Vehicle. The separate demonstration is selected with
+`QGC_CV_OPERATOR_DEMO=1 just run`.
