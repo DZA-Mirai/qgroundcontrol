@@ -259,7 +259,7 @@ bool CvOperatorController::_send(uint8_t action, quint64 operationId, quint64 fr
                                               &message, _runId, requestId, action, _source->first, _source->second,
                                               frameId, operationId, bbox.data(), index);
     _pending = Pending{_runId, requestId, action};
-    _feedback = tr("Waiting for CV reply");
+    _setFeedback(tr("Waiting for CV reply"));
     _requestTimer.start();
     qCDebug(CvOperatorLog) << "Sent CV operator request" << requestId << action << _runId << frameId;
     _link->sendMessageThreadSafe(message);
@@ -292,6 +292,7 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
             (state.remaining_ms && state.state != CV_APP_STATE_MANUAL_DRAW) || _previousRunId == state.run_id) {
             return;
         }
+        const bool wasWaiting = waiting();
         if (_hasState && state.run_id == _runId) {
             const quint32 delta = state.state_seq - _stateSeq;
             if (delta == 0 || delta >= (quint32{1} << 31)) {
@@ -301,7 +302,7 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
             _previousRunId = _runId;
             _prepared.reset();
             _ambiguousSelection = false;
-            if (waiting()) {
+            if (wasWaiting) {
                 _finish(tr("CV restarted · outcome unknown"));
             } else if (!_feedback.isEmpty()) {
                 _finish({});
@@ -316,10 +317,11 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
             _destroyed = connect(link, &QObject::destroyed, this, &CvOperatorController::_offline);
         }
         const QSize size(state.source_width, state.source_height);
-        const QString failure = state.reason ? reasonText(state.reason) : QString();
-        const bool changed = !online() || _runId != state.run_id || int(_mode) != state.state ||
-                             _remoteAllowed != bool(state.remote_control_allowed) ||
-                             _operationId != state.operation_id || _sourceSize != size || _stateFeedback != failure;
+        const bool phaseChanged =
+            _runId != state.run_id || int(_mode) != state.state || _operationId != state.operation_id;
+        const bool reasonChanged = _stateReason != state.reason;
+        const bool changed = !online() || phaseChanged || reasonChanged ||
+                             _remoteAllowed != bool(state.remote_control_allowed) || _sourceSize != size;
         _hasState = true;
         _runId = state.run_id;
         _stateSeq = state.state_seq;
@@ -327,9 +329,13 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
         _remoteAllowed = state.remote_control_allowed;
         _operationId = state.operation_id;
         _sourceSize = size;
-        _stateFeedback = failure;
+        _stateReason = state.reason;
         _drawDeadline = Clock::now() + std::chrono::milliseconds(state.remaining_ms);
         _stateTimer.start();
+        // A periodic snapshot with the same reason must not replace a newer request outcome.
+        if (!wasWaiting && (reasonChanged || phaseChanged) && (state.reason || _feedbackFromState)) {
+            _setFeedback(state.reason ? reasonText(state.reason) : QString(), state.reason != 0);
+        }
         if (changed) {
             qCDebug(CvOperatorLog) << "CV state" << _runId << _mode << "remote" << _remoteAllowed
                                     << "operation" << _operationId;
@@ -349,7 +355,7 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
         switch (result.status) {
             case CV_OPERATOR_STATUS_ACCEPTED:
                 _pending->accepted = true;
-                _feedback = tr("Accepted · waiting for result");
+                _setFeedback(tr("Accepted · waiting for result"));
                 emit requestChanged();
                 break;
             case CV_OPERATOR_STATUS_COMPLETED:
@@ -371,12 +377,21 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
 #endif
 }
 
+void CvOperatorController::_setFeedback(const QString& feedback, bool fromState)
+{
+    _feedbackFromState = fromState;
+    if (_feedback != feedback) {
+        _feedback = feedback;
+        emit feedbackChanged();
+    }
+}
+
 void CvOperatorController::_finish(const QString& feedback, bool completed)
 {
     const bool hadRequest = waiting();
     _requestTimer.stop();
     _pending.reset();
-    _feedback = feedback;
+    _setFeedback(feedback);
     emit requestChanged();
     if (hadRequest) {
         emit requestFinished(completed);

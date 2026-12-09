@@ -16,6 +16,7 @@
 #include "MultiVehicleManager.h"
 #include "SettingsManager.h"
 #include "UDPLink.h"
+#include "VideoManager.h"
 #include "VideoSettings.h"
 
 using namespace std::chrono_literals;
@@ -58,11 +59,12 @@ private:
 };
 
 void sendState(TestLink& link, quint32 sequence, uint8_t mode = CV_APP_STATE_SEARCH, bool remote = true,
-               quint64 operation = 0, uint8_t system = 42, const QSize& size = {}, quint32 remaining = 0)
+               quint64 operation = 0, uint8_t system = 42, const QSize& size = {}, quint32 remaining = 0,
+               uint8_t reason = CV_OPERATOR_REASON_NONE)
 {
     mavlink_message_t message{};
     mavlink_msg_cv_state_pack(system, 191, &message, kRunId, sequence, mode, remote, operation, remaining,
-                              size.isEmpty() ? 0 : size.width(), size.isEmpty() ? 0 : size.height(), 0);
+                              size.isEmpty() ? 0 : size.width(), size.isEmpty() ? 0 : size.height(), reason);
     emit MAVLinkProtocol::instance()->messageReceived(&link, message);
 }
 
@@ -128,23 +130,36 @@ void CvOperatorControllerTest::_stateWithoutVideo()
     QVERIFY(mode && access && manual);
     QCOMPARE(mode->property("text").toString(), QStringLiteral("CV offline"));
     QVERIFY(!manual->property("enabled").toBool());
+    QVERIFY(panel->setProperty("decoding", true));
+    QCOMPARE(mode->property("text").toString(), QStringLiteral("CV offline"));
+    QVERIFY(!manual->property("enabled").toBool());
+    QVERIFY(panel->setProperty("decoding", false));
     sendState(link, 0, CV_APP_STATE_SEARCH, true, 0, 43);
     QVERIFY(!controller.online());
 
-    sendState(link, 0, CV_APP_STATE_SEARCH, false);
+    const QSize size(160, 120);
+    sendState(link, 0, CV_APP_STATE_SEARCH, true, 0, 42, size);
+    QCOMPARE(mode->property("text").toString(), QStringLiteral("CV · Search"));
+    QVERIFY(!manual->property("enabled").toBool());
+    QVERIFY(panel->setProperty("decoding", true));
+    QVERIFY(manual->property("enabled").toBool());
+    sendState(link, 1, CV_APP_STATE_SEARCH, false, 0, 42, size);
     QVERIFY(controller.online());
     QVERIFY(!controller.remoteControlAllowed());
     QVERIFY(access->property("visible").toBool());
+    QCOMPARE(access->property("text").toString(), QStringLiteral("Local preview has control"));
+    QVERIFY(!manual->property("enabled").toBool());
     QCOMPARE(mode->property("text").toString(), QStringLiteral("CV · Search"));
     QVERIFY(!panel->property("canSelectSearchBox").toBool());
-    sendState(link, 1, CV_APP_STATE_TRACK, false);
+    sendState(link, 2, CV_APP_STATE_TRACK, false);
     QCOMPARE(mode->property("text").toString(), QStringLiteral("CV · Track"));
     sendState(link, 0);
     QCOMPARE(controller.mode(), CvOperatorController::Track);
-    sendState(link, 2, CV_APP_STATE_MANUAL, false);
+    sendState(link, 3, CV_APP_STATE_MANUAL, false);
     QCOMPARE(mode->property("text").toString(), QStringLiteral("CV · Manual"));
     QTRY_VERIFY_WITH_TIMEOUT(!controller.online(), 2200);
     QCOMPARE(mode->property("text").toString(), QStringLiteral("CV offline"));
+    QVERIFY(!access->property("visible").toBool());
 #else
     QSKIP("CV operator messages are unavailable in this dialect");
 #endif
@@ -219,6 +234,91 @@ void CvOperatorControllerTest::_requestWireAndOutcomes()
     QCOMPARE(controller.mode(), CvOperatorController::Track);
     sendState(link, ++sequence);
     QCOMPARE(controller.mode(), CvOperatorController::Search);
+#else
+    QSKIP("CV operator messages are unavailable in this dialect");
+#endif
+}
+
+void CvOperatorControllerTest::_feedbackPresentation()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    SharedLinkConfigurationPtr config = std::make_shared<UDPConfiguration>(QStringLiteral("CV test"));
+    TestLink link(config);
+    QVERIFY(link.allocate());
+    CvOperatorController controller;
+    QQmlEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/qml"));
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QGroundControl.FlyView
+        CvOperatorDemo { editor: null; primary: true; decoding: true }
+    )",
+                      QUrl());
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    const QScopedPointer<QObject> panel(
+        component.createWithInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}}));
+    QVERIFY2(panel, qPrintable(component.errorString()));
+    const auto* feedback = panel->findChild<QObject*>(QStringLiteral("cvOperatorFeedback"));
+    const auto* mode = panel->findChild<QObject*>(QStringLiteral("cvOperatorMode"));
+    QVERIFY(feedback && mode);
+    const auto text = [feedback] { return feedback->property("text").toString(); };
+
+    const QSize size(160, 120);
+    quint32 sequence = 0;
+    quint64 operation = kFrameId;
+    const auto sendManualFailed = [&] {
+        sendState(link, ++sequence, CV_APP_STATE_MANUAL_FAILED, true, operation, 42, size, 0,
+                  CV_OPERATOR_REASON_REPLAY_ERROR);
+    };
+    sendManualFailed();
+    QCOMPARE(text(), QStringLiteral("Manual tracking failed"));
+    controller.retryManual();
+    const auto rejected = link.takeRequest();
+    QVERIFY(rejected);
+    QCOMPARE(text(), QStringLiteral("Waiting for CV reply"));
+    sendManualFailed();
+    sendResult(link, rejected->request_id, CV_OPERATOR_STATUS_REJECTED, CV_OPERATOR_REASON_INVALID_STATE);
+    QCOMPARE(text(), QStringLiteral("Rejected · CV mode or tracking operation changed"));
+    sendManualFailed();
+    QCOMPARE(text(), QStringLiteral("Rejected · CV mode or tracking operation changed"));
+
+    controller.retryManual();
+    const auto unanswered = link.takeRequest();
+    QVERIFY(unanswered);
+    QTimer refreshState;
+    connect(&refreshState, &QTimer::timeout, this, sendManualFailed);
+    refreshState.start(400);
+    QTRY_COMPARE_WITH_TIMEOUT(text(), QStringLiteral("No reply · outcome unknown"), 4000);
+    refreshState.stop();
+    QVERIFY(controller.online());
+    sendResult(link, unanswered->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QCOMPARE(text(), QStringLiteral("No reply · outcome unknown"));
+
+    controller.retryManual();
+    const auto completed = link.takeRequest();
+    QVERIFY(completed);
+    sendResult(link, completed->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QCOMPARE(text(), QStringLiteral("Request completed"));
+    QCOMPARE(mode->property("text").toString(), QStringLiteral("CV · Manual failed"));
+    operation = completed->request_id;
+    sendState(link, ++sequence, CV_APP_STATE_MANUAL, true, operation, 42, size);
+    QCOMPARE(mode->property("text").toString(), QStringLiteral("CV · Manual"));
+    QCOMPARE(text(), QStringLiteral("Request completed"));
+
+    sendState(link, ++sequence, CV_APP_STATE_MANUAL_REFINE, true, operation, 42, size);
+    QVERIFY(controller.confirmLive({kRunId, kFrameId}, kSourceBox));
+    const auto confirm = link.takeRequest();
+    QVERIFY(confirm);
+    sendResult(link, confirm->request_id, CV_OPERATOR_STATUS_ACCEPTED);
+    sendState(link, ++sequence, CV_APP_STATE_MANUAL_CATCHUP, true, operation, 42, size);
+    QCOMPARE(text(), QStringLiteral("Accepted · waiting for result"));
+    sendResult(link, confirm->request_id, CV_OPERATOR_STATUS_FAILED, CV_OPERATOR_REASON_REPLAY_ERROR);
+    QCOMPARE(text(), QStringLiteral("Failed · Manual tracking failed"));
+    sendManualFailed();
+    QCOMPARE(text(), QStringLiteral("Manual tracking failed"));
+    sendState(link, ++sequence);
+    QCOMPARE(mode->property("text").toString(), QStringLiteral("CV · Search"));
+    QVERIFY(text().isEmpty());
 #else
     QSKIP("CV operator messages are unavailable in this dialect");
 #endif
@@ -364,6 +464,152 @@ void CvOperatorControllerTest::_manualEditorExchange()
     const auto exit = link.takeRequest();
     QVERIFY(exit);
     QCOMPARE(exit->action, CV_OPERATOR_ACTION_EXIT_MANUAL);
+#else
+    QSKIP("CV operator messages are unavailable in this dialect");
+#endif
+}
+
+void CvOperatorControllerTest::_editorContextLoss_data()
+{
+    QTest::addColumn<QString>("contextLoss");
+    QTest::newRow("decoding stops") << QStringLiteral("video");
+    QTest::newRow("video source changes") << QStringLiteral("source");
+    QTest::newRow("video moves to PIP") << QStringLiteral("pip");
+    QTest::newRow("CV state goes offline") << QStringLiteral("offline");
+}
+
+void CvOperatorControllerTest::_editorContextLoss()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    QFETCH(QString, contextLoss);
+    SharedLinkConfigurationPtr config = std::make_shared<UDPConfiguration>(QStringLiteral("CV test"));
+    TestLink link(config);
+    QVERIFY(link.allocate());
+    CvOperatorController controller;
+    const QSize size(160, 120);
+    const quint64 operation = kFrameId;
+    sendState(link, 0, CV_APP_STATE_MANUAL, true, operation, 42, size);
+
+    QQuickWindow window;
+    QQmlEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/qml"));
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QtQuick
+        import QGroundControl
+        import QGroundControl.FlyView
+        Item {
+            id: root
+            width: 480
+            height: 360
+            required property CvOperatorController controller
+            property bool primaryVideo: true
+            property bool decoding: true
+
+            FlightDisplayViewVideoOutput {
+                id: video
+                anchors.fill: parent
+                showCvOverlay: true
+                cvController: root.controller
+                cvDrawingEnabled: panel.drawingEnabled
+                cvRefiningEnabled: panel.refiningEnabled
+            }
+            CvOperatorDemo {
+                id: panel
+                anchors.horizontalCenter: parent.horizontalCenter
+                editor: video.cvEditor
+                primary: root.primaryVideo
+                decoding: root.decoding
+                controller: root.controller
+            }
+        }
+    )",
+                      QUrl());
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    const QScopedPointer<QQuickItem> view(qobject_cast<QQuickItem*>(
+        component.createWithInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}})));
+    QVERIFY2(view, qPrintable(component.errorString()));
+    auto* const video = view->findChild<QQuickItem*>(QStringLiteral("videoContent"));
+    auto* const panel = view->findChild<QQuickItem*>(QStringLiteral("cvOperatorPanel"));
+    QVERIFY(video && panel);
+    auto* const editor = video->property("cvEditor").value<CvManualEditor*>();
+    auto* const live = video->property("videoSink").value<QVideoSink*>();
+    QVERIFY(editor && live && editor->frozenSink());
+    const QPointer<QVideoSink> frozen = editor->frozenSink();
+    auto* const search = panel->findChild<QObject*>(QStringLiteral("cvSearchMode"));
+    const auto* confirm = panel->findChild<QObject*>(QStringLiteral("cvConfirmRegion"));
+    const auto* hint = panel->findChild<QObject*>(QStringLiteral("cvEditorHint"));
+    QVERIFY(search && confirm && hint);
+    view->setParentItem(window.contentItem());
+    window.resize(480, 360);
+    window.show();
+    QTRY_VERIFY(window.isExposed());
+    editor->setVideoWindow(&window);
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    const QVideoFrame frame(image);
+    VideoFramePresentation::deliver(live, frame, {{kRunId, kFrameId}});
+    QTRY_COMPARE(editor->visibleVideo(), QRectF(0, 0, 480, 360));
+    emit window.afterSynchronizing();
+    QVERIFY(editor->beginDrag(QPointF(30, 60), 4));
+    editor->drag(QPointF(120, 150));
+    editor->endDrag();
+    QVERIFY(editor->frozen() && frozen->videoFrame().isValid());
+    QVERIFY(!editor->displayBox().isEmpty());
+    const auto begin = link.takeRequest();
+    QVERIFY(begin);
+    sendState(link, 1, CV_APP_STATE_MANUAL_DRAW, true, operation, 42, size, 10000);
+    sendResult(link, begin->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QVERIFY(editor->submitDraw());
+    const auto done = link.takeRequest();
+    QVERIFY(done && done->action == CV_OPERATOR_ACTION_SAVE_TEMPLATE);
+
+    if (contextLoss == QStringLiteral("video")) {
+        QVERIFY(view->setProperty("decoding", false));
+        QVERIFY(!VideoManager::instance()->decoding());
+        emit VideoManager::instance() -> decodingChanged();
+    } else if (contextLoss == QStringLiteral("source")) {
+        emit VideoManager::instance() -> isStreamSourceChanged();
+    } else if (contextLoss == QStringLiteral("pip")) {
+        QVERIFY(view->setProperty("primaryVideo", false));
+    } else {
+        emit link.disconnected();
+        QVERIFY(!controller.online());
+    }
+    QVERIFY(!editor->frozen());
+    QVERIFY(!frozen || !frozen->videoFrame().isValid());
+    QVERIFY(editor->displayBox().isEmpty());
+    QVERIFY(!editor->hasDraft());
+    QCOMPARE(editor->remainingMs(), 0);
+    QVERIFY(!editor->refineHolding());
+    QVERIFY(!panel->property("drawingEnabled").toBool());
+    QVERIFY(!confirm->property("visible").toBool());
+    QVERIFY(!hint->property("visible").toBool());
+    QCOMPARE(live->videoFrame(), frame);
+    QVERIFY(!link.takeRequest());
+
+    sendState(link, 2, CV_APP_STATE_MANUAL_REFINE, true, operation, 42, size);
+    sendResult(link, done->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QVERIFY(view->setProperty("decoding", true));
+    QVERIFY(view->setProperty("primaryVideo", true));
+    image.fill(Qt::blue);
+    const QVideoFrame freshFrame(image);
+    VideoFramePresentation::deliver(live, freshFrame, {{kRunId, kFrameId + 1}});
+    emit window.afterSynchronizing();
+    QVERIFY(!editor->frozen());
+    QVERIFY(editor->displayBox().isEmpty());
+    QVERIFY(!panel->property("refiningEnabled").toBool());
+    QVERIFY(hint->property("visible").toBool());
+    QCOMPARE(hint->property("text").toString(), QStringLiteral("Editor unavailable · choose Search to exit Manual"));
+    QVERIFY(search->property("enabled").toBool());
+    QVERIFY(QMetaObject::invokeMethod(search, "clicked"));
+    const auto exit = link.takeRequest();
+    QVERIFY(exit && exit->action == CV_OPERATOR_ACTION_EXIT_MANUAL && exit->operation_id == operation);
+    sendState(link, 3);
+    sendResult(link, exit->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QVERIFY(!hint->property("visible").toBool());
+    QVERIFY(!editor->hasDraft());
+    QCOMPARE(live->videoFrame(), freshFrame);
 #else
     QSKIP("CV operator messages are unavailable in this dialect");
 #endif

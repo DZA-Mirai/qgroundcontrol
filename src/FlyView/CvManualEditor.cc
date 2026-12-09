@@ -80,6 +80,14 @@ CvManualEditor::CvManualEditor(QObject* parent) : QObject(parent)
     connect(&_refineTimer, &QTimer::timeout, this, &CvManualEditor::_confirmRefine);
 }
 
+CvManualEditor::~CvManualEditor()
+{
+    if (frozen() && _frozenSink) {
+        _timer.stop();
+        _frozenSink->setVideoFrame({});
+    }
+}
+
 bool CvManualEditor::demoEnabled()
 {
     static const bool enabled = qEnvironmentVariableIntValue("QGC_CV_OPERATOR_DEMO") == 1;

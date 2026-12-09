@@ -9,7 +9,10 @@ class CvOperatorControllerTest : public UnitTest
 private slots:
     void _stateWithoutVideo();
     void _requestWireAndOutcomes();
+    void _feedbackPresentation();
     void _modeGatesOverlay();
     void _manualEditorExchange();
+    void _editorContextLoss_data();
+    void _editorContextLoss();
     void _zonePresentation();
 };

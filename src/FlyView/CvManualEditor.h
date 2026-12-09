@@ -24,6 +24,7 @@ class CvManualEditor : public QObject
     Q_PROPERTY(QRectF viewport READ viewport WRITE setViewport NOTIFY geometryChanged)
     Q_PROPERTY(QRectF visibleVideo READ visibleVideo NOTIFY geometryChanged)
     Q_PROPERTY(QRectF displayBox READ displayBox NOTIFY draftChanged)
+    Q_PROPERTY(bool hasDraft READ hasDraft NOTIFY draftChanged)
     Q_PROPERTY(bool canConfirm READ canConfirm NOTIFY draftChanged)
     Q_PROPERTY(bool frozen READ frozen NOTIFY frozenChanged)
     Q_PROPERTY(int remainingMs READ remainingMs NOTIFY remainingChanged)
@@ -31,6 +32,7 @@ class CvManualEditor : public QObject
 
 public:
     explicit CvManualEditor(QObject* parent = nullptr);
+    ~CvManualEditor() override;
     static bool demoEnabled();
     int refineDuration() const;
 
@@ -51,6 +53,8 @@ public:
     QRectF visibleVideo() const { return _content.intersected(_viewport); }
 
     QRectF displayBox() const;
+
+    bool hasDraft() const { return !_box.isEmpty(); }
     bool canConfirm() const;
 
     bool frozen() const { return _timer.isActive(); }

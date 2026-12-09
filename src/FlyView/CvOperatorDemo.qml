@@ -31,11 +31,14 @@ Rectangle {
     property bool drawExpired: false
     readonly property bool observationsVisible: networked || phase === CvOperatorDemo.Search
     readonly property bool manualPhase: phase >= CvOperatorDemo.Manual && phase <= CvOperatorDemo.Catchup
-    readonly property bool drawingEnabled: primary && decoding && (networked
+    readonly property bool _editorUnavailable: networked && (
+        (displayPhase === CvOperatorDemo.Draw && (!decoding || !editor || !editor.frozen)) ||
+        (displayPhase === CvOperatorDemo.Refine && (!decoding || !editor || !editor.hasDraft)))
+    readonly property bool drawingEnabled: primary && decoding && !!editor && (networked
         ? controller.remoteControlAllowed && controller.manualSession &&
-          (displayPhase === CvOperatorDemo.Manual || displayPhase === CvOperatorDemo.Draw)
+          (displayPhase === CvOperatorDemo.Manual || (displayPhase === CvOperatorDemo.Draw && !_editorUnavailable))
         : phase === CvOperatorDemo.Manual || phase === CvOperatorDemo.Draw)
-    readonly property bool refiningEnabled: networked && primary && decoding &&
+    readonly property bool refiningEnabled: networked && primary && !_editorUnavailable &&
         controller.remoteControlAllowed && controller.manualSession && displayPhase === CvOperatorDemo.Refine
     readonly property bool canSelectSearchBox: primary && decoding && (networked
                                                ? controller.remoteControlAllowed && !controller.waiting &&
@@ -243,9 +246,12 @@ Rectangle {
         }
 
         QGCLabel {
-            visible: root.refiningEnabled && !root.controller.waiting
+            objectName: "cvEditorHint"
+            visible: root.networked && root.primary && !root.controller.waiting &&
+                (root.refiningEnabled || root._editorUnavailable)
             color: "white"
-            text: root.editor && root.editor.refineHolding ? qsTr("Keep holding") : qsTr("Hold and move the region")
+            text: root._editorUnavailable ? qsTr("Editor unavailable · choose Search to exit Manual")
+                : (root.editor && root.editor.refineHolding ? qsTr("Keep holding") : qsTr("Hold and move the region"))
         }
 
         QGCLabel {
@@ -259,8 +265,7 @@ Rectangle {
             objectName: "cvOperatorFeedback"
             visible: root.networked && root.primary && text.length > 0
             color: "white"
-            text: root.networked ? (!root.controller.waiting && root.controller.stateFeedback.length > 0
-                                   ? root.controller.stateFeedback : root.controller.feedback) : ""
+            text: root.networked ? root.controller.feedback : ""
         }
     }
 }

@@ -27,10 +27,9 @@ class CvOperatorController : public QObject
     Q_PROPERTY(Mode mode READ mode NOTIFY stateChanged)
     Q_PROPERTY(QSize sourceSize READ sourceSize NOTIFY stateChanged)
     Q_PROPERTY(bool manualSession READ manualSession NOTIFY stateChanged)
-    Q_PROPERTY(QString stateFeedback READ stateFeedback NOTIFY stateChanged)
     Q_PROPERTY(bool waiting READ waiting NOTIFY requestChanged)
     Q_PROPERTY(bool interruptible READ interruptible NOTIFY requestChanged)
-    Q_PROPERTY(QString feedback READ feedback NOTIFY requestChanged)
+    Q_PROPERTY(QString feedback READ feedback NOTIFY feedbackChanged)
 
 public:
     enum Mode
@@ -59,8 +58,6 @@ public:
 
     bool manualSession() const { return online() && _mode >= Manual && _operationId != 0; }
 
-    QString stateFeedback() const { return _stateFeedback; }
-
     quint64 operationId() const { return _operationId; }
 
     quint64 runId() const { return _runId; }
@@ -88,6 +85,7 @@ signals:
     void stateChanged();
     void requestChanged();
     void requestFinished(bool completed);
+    void feedbackChanged();
 
 private:
     struct Selection {
@@ -105,6 +103,7 @@ private:
 
     void _receive(LinkInterface* link, const mavlink_message_t& message);
     bool _send(uint8_t action, quint64 operationId = 0, quint64 frameId = 0, const QRect& box = {}, uint8_t index = 0);
+    void _setFeedback(const QString& feedback, bool fromState = false);
     void _finish(const QString& feedback, bool completed = false);
     void _offline();
 
@@ -124,9 +123,10 @@ private:
     quint64 _operationId = 0;
     QSize _sourceSize;
     Clock::time_point _drawDeadline;
-    QString _stateFeedback;
+    uint8_t _stateReason = 0;
     std::optional<Selection> _prepared;
     bool _ambiguousSelection = false;
     std::optional<Pending> _pending;
     QString _feedback;
+    bool _feedbackFromState = false;
 };

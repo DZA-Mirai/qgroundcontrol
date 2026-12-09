@@ -118,6 +118,28 @@ void CvManualEditorTest::_releaseOnSourceChange()
     QVERIFY(!player.editor.freeze());
 }
 
+void CvManualEditorTest::_releaseOnDestruction()
+{
+    QQuickWindow window;
+    QVideoSink live;
+    QVideoSink snapshot;
+    const auto frame = makeFrame(Qt::red);
+    {
+        CvManualEditor editor;
+        editor.setVideoWindow(&window);
+        editor.setLiveSink(&live);
+        editor.setFrozenSink(&snapshot);
+        editor.setViewport(QRectF(0, 0, 80, 80));
+        editor.setContentRect(QRectF(0, 20, 80, 40));
+        VideoFramePresentation::deliver(&live, frame, kIdentity);
+        emit window.afterSynchronizing();
+        QVERIFY(editor.freeze());
+        QVERIFY(snapshot.videoFrame().isValid());
+    }
+    QVERIFY(!snapshot.videoFrame().isValid());
+    QCOMPARE(live.videoFrame(), frame);
+}
+
 void CvManualEditorTest::_editInVisibleVideo()
 {
     Player player;
@@ -283,13 +305,16 @@ void CvManualEditorTest::_demoPhases()
     auto* const search = demo->findChild<QObject*>(QStringLiteral("cvSearchMode"));
     auto* const manual = demo->findChild<QObject*>(QStringLiteral("cvManualRegion"));
     auto* const cancel = demo->findChild<QObject*>(QStringLiteral("cvCancelRegion"));
+    const auto* mode = demo->findChild<QObject*>(QStringLiteral("cvOperatorMode"));
     QVERIFY(search);
     QVERIFY(manual);
     QVERIFY(cancel);
+    QVERIFY(mode);
 
     player.deliver(makeFrame(Qt::red));
     emit player.window.afterSynchronizing();
     QVERIFY(isPhase("search"));
+    QCOMPARE(mode->property("text").toString(), QStringLiteral("CV demo · Search"));
     QVERIFY(showsObservations());
     QVERIFY(QMetaObject::invokeMethod(manual, "clicked"));
     QVERIFY(isPhase("manual"));
