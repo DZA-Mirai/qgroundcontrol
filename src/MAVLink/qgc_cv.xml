@@ -50,29 +50,6 @@
     </enum>
   </enums>
   <messages>
-    <message id="65300" name="CV_TEST_OBSERVATION">
-      <description>Synthetic observation for the QGC CV transport experiment.</description>
-      <field type="uint64_t" name="run_id">Synthetic run identifier.</field>
-      <field type="uint64_t" name="frame_id">Synthetic source frame identifier.</field>
-      <field type="uint32_t" name="result_seq">Observation sequence starting at zero and wrapping at 32 bits.</field>
-      <field type="uint8_t" name="sample_count">Number of valid samples, from zero to four. Zero denotes an empty result.</field>
-      <field type="uint16_t[4]" name="samples">Test values. Unused entries are zero.</field>
-    </message>
-    <message id="65301" name="CV_TEST_REQUEST">
-      <description>Diagnostic echo request from QGC.</description>
-      <field type="uint32_t" name="request_id">Identifier echoed in the response.</field>
-      <field type="uint8_t" name="target_system">System ID of the test peer.</field>
-      <field type="uint8_t" name="target_component">Component ID of the test peer.</field>
-      <field type="uint32_t" name="test_value">Value echoed in the response.</field>
-    </message>
-    <message id="65302" name="CV_TEST_RESPONSE">
-      <description>Diagnostic echo response from the CV test peer.</description>
-      <field type="uint32_t" name="request_id">Identifier from the request.</field>
-      <field type="uint8_t" name="target_system">System ID of the requester.</field>
-      <field type="uint8_t" name="target_component">Component ID of the requester.</field>
-      <field type="uint32_t" name="test_value">Value from the request.</field>
-      <field type="uint8_t" name="status">Zero indicates a successful echo.</field>
-    </message>
     <message id="65303" name="CV_OBSERVATION">
       <description>One overview or single-target observation in original source-frame pixels.</description>
       <field type="uint64_t" name="run_id">Run identifier shared with H.264 SEI.</field>

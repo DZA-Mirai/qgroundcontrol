@@ -12,6 +12,7 @@
 #include "HorizontalFactValueGrid.h"
 #include "InstrumentValueData.h"
 #include "JoystickManager.h"
+#include "MAVLinkLib.h"
 #include "QGCLoggingCategory.h"
 #include "QGCOptions.h"
 #include "QmlComponentInfo.h"
@@ -31,10 +32,6 @@
 #include "BlankPlanCreator.h"
 #include "ComplexMissionItem.h"
 #include "PlanMasterController.h"
-
-#ifdef QGC_CV_MAVLINK_TEST
-#include "CvMavlinkTest.h"
-#endif
 
 #ifdef QGC_CUSTOM_BUILD
 #include CUSTOMHEADER
@@ -76,9 +73,8 @@ QGCCorePlugin *QGCCorePlugin::instance()
 
 const QVariantList &QGCCorePlugin::analyzePages()
 {
-#ifdef QGC_CV_MAVLINK_TEST
-    const bool inspectorRequiresVehicle =
-        !CvMavlinkTest::isEnabled() && qEnvironmentVariableIntValue("QGC_CV_MAVLINK_INSPECTOR") != 1;
+#ifdef MAVLINK_MSG_ID_CV_OBSERVATION
+    const bool inspectorRequiresVehicle = qEnvironmentVariableIntValue("QGC_CV_MAVLINK_INSPECTOR") != 1;
 #else
     constexpr bool inspectorRequiresVehicle = true;
 #endif

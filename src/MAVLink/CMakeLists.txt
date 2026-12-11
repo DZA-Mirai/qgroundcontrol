@@ -100,9 +100,6 @@ if(QGC_MAVLINK_DIALECT STREQUAL "all" AND QGC_MAVLINK_VERSION STREQUAL "2.0")
         VERBATIM
     )
     add_custom_target(qgc_cv_mavlink_python DEPENDS "${_python_dialect}")
-
-    target_sources(${CMAKE_PROJECT_NAME} PRIVATE CvMavlinkTest.cc CvMavlinkTest.h)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE QGC_CV_MAVLINK_TEST)
 endif()
 
 add_dependencies(${CMAKE_PROJECT_NAME} ${_mavlink_target})
