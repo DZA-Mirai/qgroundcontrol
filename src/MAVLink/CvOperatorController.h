@@ -6,6 +6,7 @@
 #include <QtCore/QRect>
 #include <QtCore/QSize>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QTimer>
 #include <QtQmlIntegration/QtQmlIntegration>
 #include <chrono>
@@ -29,6 +30,8 @@ class CvOperatorController : public QObject
     Q_PROPERTY(bool manualSession READ manualSession NOTIFY stateChanged)
     Q_PROPERTY(bool waiting READ waiting NOTIFY requestChanged)
     Q_PROPERTY(bool interruptible READ interruptible NOTIFY requestChanged)
+    Q_PROPERTY(QStringList detectionGroups READ detectionGroups NOTIFY detectionGroupsChanged)
+    Q_PROPERTY(bool applyingDetectionGroups READ applyingDetectionGroups NOTIFY requestChanged)
     Q_PROPERTY(QString feedback READ feedback NOTIFY feedbackChanged)
 
 public:
@@ -68,6 +71,12 @@ public:
     bool interruptible() const;
     QString feedback() const { return _feedback; }
 
+    QStringList detectionGroups() const;
+
+    bool applyingDetectionGroups() const { return _pending && _pending->detectionGroups != 0; }
+
+    Q_INVOKABLE bool setDetectionGroups(const QStringList& groups);
+
     bool allowsObservation(quint64 runId, bool tracking) const;
     bool prepareSelection(VideoFrameIdentity identity, qsizetype index, const QRect& box,
                           Clock::time_point expires);
@@ -86,6 +95,8 @@ signals:
     void requestChanged();
     void requestFinished(bool completed);
     void feedbackChanged();
+    void detectionGroupsChanged();
+    void detectionGroupsError(const QString& message);
 
 private:
     struct Selection {
@@ -98,11 +109,14 @@ private:
         quint64 runId;
         quint64 requestId;
         uint8_t action;
+        uint16_t detectionGroups;
         bool accepted = false;
+        bool completed = false;
     };
 
     void _receive(LinkInterface* link, const mavlink_message_t& message);
-    bool _send(uint8_t action, quint64 operationId = 0, quint64 frameId = 0, const QRect& box = {}, uint8_t index = 0);
+    bool _send(uint8_t action, quint64 operationId = 0, quint64 frameId = 0, const QRect& box = {}, uint8_t index = 0,
+               uint16_t groupMask = 0);
     void _setFeedback(const QString& feedback, bool fromState = false);
     void _finish(const QString& feedback, bool completed = false);
     void _offline();
@@ -120,6 +134,7 @@ private:
     quint64 _runId = 0;
     std::optional<quint64> _previousRunId;
     quint32 _stateSeq = 0;
+    uint16_t _detectionGroups = 0;
     quint64 _operationId = 0;
     QSize _sourceSize;
     Clock::time_point _drawDeadline;

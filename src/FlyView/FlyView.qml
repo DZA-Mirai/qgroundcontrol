@@ -120,6 +120,7 @@ Item {
 
         FlyViewWidgetLayer {
             id:                     widgetLayer
+            cvController:           videoControl.cvController
             anchors.top:            parent.top
             anchors.bottom:         parent.bottom
             anchors.left:           parent.left

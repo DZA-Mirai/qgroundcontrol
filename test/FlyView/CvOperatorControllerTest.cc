@@ -4,6 +4,7 @@
 #include <QtQml/QQmlComponent>
 #include <QtQml/QQmlEngine>
 #include <QtQuick/QQuickItem>
+#include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
 
 #include "ColoredSvgImageProvider.h"
@@ -61,12 +62,17 @@ private:
 
 void sendState(TestLink& link, quint32 sequence, uint8_t mode = CV_APP_STATE_SEARCH, bool remote = true,
                quint64 operation = 0, uint8_t system = 42, const QSize& size = {}, quint32 remaining = 0,
-               uint8_t reason = CV_OPERATOR_REASON_NONE)
+               uint8_t reason = CV_OPERATOR_REASON_NONE, uint16_t groups = 0, quint64 run = kRunId)
 {
     mavlink_message_t message{};
-    mavlink_msg_cv_state_pack(system, 191, &message, kRunId, sequence, mode, remote, operation, remaining,
-                              size.isEmpty() ? 0 : size.width(), size.isEmpty() ? 0 : size.height(), reason);
+    mavlink_msg_cv_state_pack(system, 191, &message, run, sequence, mode, remote, operation, remaining,
+                              size.isEmpty() ? 0 : size.width(), size.isEmpty() ? 0 : size.height(), reason, groups);
     emit MAVLinkProtocol::instance()->messageReceived(&link, message);
+}
+
+void sendGroupState(TestLink& link, quint32 sequence, uint16_t groups, quint64 run = kRunId)
+{
+    sendState(link, sequence, CV_APP_STATE_SEARCH, true, 0, 42, {}, 0, CV_OPERATOR_REASON_NONE, groups, run);
 }
 
 void sendResult(TestLink& link, quint64 request, uint8_t status, uint8_t reason = CV_OPERATOR_REASON_NONE,
@@ -183,6 +189,7 @@ void CvOperatorControllerTest::_requestWireAndOutcomes()
     QCOMPARE(selection->frame_id, kFrameId);
     QCOMPARE(selection->box_index, 23);
     QCOMPARE(selection->action, CV_OPERATOR_ACTION_SELECT_SEARCH);
+    QCOMPARE(selection->detection_groups, 0);
     QCOMPARE(selection->target_system, 42);
     QCOMPARE(selection->target_component, 191);
     QCOMPARE(selection->bbox[0], 400);
@@ -205,6 +212,7 @@ void CvOperatorControllerTest::_requestWireAndOutcomes()
     auto stop = link.takeRequest();
     QVERIFY(stop);
     QCOMPARE(stop->action, CV_OPERATOR_ACTION_STOP_TRACK);
+    QCOMPARE(stop->detection_groups, 0);
     QCOMPARE(stop->operation_id, kFrameId);
     sendResult(link, stop->request_id, CV_OPERATOR_STATUS_REJECTED, CV_OPERATOR_REASON_INVALID_STATE);
     QVERIFY(!controller.waiting());
@@ -382,6 +390,7 @@ void CvOperatorControllerTest::_manualEditorExchange()
     const auto enter = link.takeRequest();
     QVERIFY(enter);
     QCOMPARE(enter->action, CV_OPERATOR_ACTION_ENTER_MANUAL);
+    QCOMPARE(enter->detection_groups, 0);
     const auto operation = enter->request_id;
     sendResult(link, operation, CV_OPERATOR_STATUS_COMPLETED);
     sendState(link, 1, CV_APP_STATE_MANUAL, true, operation, 42, size);
@@ -703,6 +712,12 @@ void CvOperatorControllerTest::_zonePresentation()
 
 void CvOperatorControllerTest::_classSelection()
 {
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    SharedLinkConfigurationPtr config = std::make_shared<UDPConfiguration>(QStringLiteral("CV test"));
+    TestLink link(config);
+    QVERIFY(link.allocate());
+    CvOperatorController controller;
+    QVERIFY(!MultiVehicleManager::instance()->activeVehicle());
     QQuickWindow window;
     QQmlEngine engine;
     engine.addImportPath(QStringLiteral("qrc:/qml"));
@@ -710,28 +725,22 @@ void CvOperatorControllerTest::_classSelection()
     QQmlComponent component(&engine);
     component.setData(R"(
         import QtQuick
+        import QGroundControl
         import QGroundControl.FlyView
         MouseArea {
             id: surface
             width: 640
             height: 800
             property int clicks: 0
-            property list<string> received
+            required property CvOperatorController controller
             onClicked: ++clicks
-            CvClassSelector {
-                id: selector
-                onApplied: groups => surface.received = groups
-            }
-            function updateSelection() {
-                selector.setAppliedSelection(["SHIP"])
-                selector.setAppliedSelection([])
-                selector.setAppliedSelection(["ALL"])
-            }
+            CvClassSelector { controller: surface.controller }
         }
     )",
                       QUrl());
     QVERIFY2(component.isReady(), qPrintable(component.errorString()));
-    const QScopedPointer<QQuickItem> view(qobject_cast<QQuickItem*>(component.create()));
+    const QScopedPointer<QQuickItem> view(qobject_cast<QQuickItem*>(
+        component.createWithInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}})));
     QVERIFY2(view, qPrintable(component.errorString()));
     view->setParentItem(window.contentItem());
     window.resize(640, 800);
@@ -745,7 +754,7 @@ void CvOperatorControllerTest::_classSelection()
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
                           item->mapToScene(item->boundingRect().center()).toPoint());
     };
-    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Car"));
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Offline"));
     click(button);
     QTRY_VERIFY(panel->property("opened").toBool());
     auto* const all = view->findChild<QQuickItem*>(QStringLiteral("cvAll"));
@@ -763,7 +772,15 @@ void CvOperatorControllerTest::_classSelection()
     auto* const car = groupBox(QStringLiteral("cvGroupCAR"));
     QVERIFY(person && car);
     QTRY_VERIFY(person->y() >= all->height() && all->width() > 0);
+    click(person);
+    QVERIFY(!apply->isEnabled());
+    sendGroupState(link, 1, 0);
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Unavailable"));
+    QVERIFY(!apply->isEnabled());
+    sendGroupState(link, 2, CV_DETECTION_GROUP_CAR);
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Car"));
     QVERIFY(car->property("checked").toBool());
+    QVERIFY(!person->property("checked").toBool());
     QVERIFY(!apply->isEnabled());
     click(all);
     QVERIFY(all->property("checked").toBool());
@@ -777,11 +794,28 @@ void CvOperatorControllerTest::_classSelection()
     QVERIFY(panel->property("draft").toStringList().isEmpty());
     click(person);
     click(car);
+    sendGroupState(link, 3, CV_DETECTION_GROUP_CAR);
     QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Car"));
     QVERIFY(apply->isEnabled());
+    QVERIFY(!link.takeRequest());
     click(apply);
     QTRY_VERIFY(!panel->property("visible").toBool());
-    QCOMPARE(view->property("received").toStringList(), QStringList({"PERSON", "CAR"}));
+    const auto pair = link.takeRequest();
+    QVERIFY(pair);
+    QCOMPARE(pair->detection_groups, CV_DETECTION_GROUP_PERSON | CV_DETECTION_GROUP_CAR);
+    QVERIFY(button->property("applying").toBool());
+    QCOMPARE(button->property("appliedSelection").toStringList(), QStringList({"CAR"}));
+    click(button);
+    QTRY_VERIFY(panel->property("opened").toBool());
+    click(all);
+    QVERIFY(!apply->isEnabled());
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QTRY_VERIFY(!panel->property("visible").toBool());
+    sendResult(link, pair->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QVERIFY(button->property("applying").toBool());
+    QCOMPARE(button->property("appliedSelection").toStringList(), QStringList({"CAR"}));
+    sendGroupState(link, 4, pair->detection_groups);
+    QVERIFY(!button->property("applying").toBool());
     QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: 2 selected"));
     click(button);
     QTRY_VERIFY(panel->property("opened").toBool());
@@ -795,10 +829,16 @@ void CvOperatorControllerTest::_classSelection()
     click(car);
     click(apply);
     QTRY_VERIFY(!panel->property("visible").toBool());
+    const auto single = link.takeRequest();
+    QVERIFY(single);
+    QCOMPARE(single->detection_groups, CV_DETECTION_GROUP_PERSON);
+    sendGroupState(link, 5, CV_DETECTION_GROUP_PERSON);
+    QVERIFY(controller.waiting());
+    QCOMPARE(button->property("appliedSelection").toStringList(), QStringList({"PERSON"}));
+    sendResult(link, single->request_id, CV_OPERATOR_STATUS_COMPLETED);
     QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Person"));
-    QVERIFY(QMetaObject::invokeMethod(view.data(), "updateSelection"));
+    sendGroupState(link, 6, CV_DETECTION_GROUP_SHIP);
     QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Ship"));
-    QCOMPARE(view->property("received").toStringList(), QStringList({"PERSON"}));
     click(button);
     QTRY_VERIFY(panel->property("opened").toBool());
     auto* const ship = groupBox(QStringLiteral("cvGroupSHIP"));
@@ -806,9 +846,189 @@ void CvOperatorControllerTest::_classSelection()
     click(all);
     click(apply);
     QTRY_VERIFY(!panel->property("visible").toBool());
+    const auto full = link.takeRequest();
+    QVERIFY(full);
+    QCOMPARE(full->detection_groups, 0x07FF);
+    sendGroupState(link, 7, full->detection_groups);
+    sendResult(link, full->request_id, CV_OPERATOR_STATUS_COMPLETED);
     QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: All"));
-    QCOMPARE(view->property("received").toStringList(), button->property("availableGroups").toStringList());
+    QCOMPARE(controller.detectionGroups(), button->property("availableGroups").toStringList());
     QCOMPARE(view->property("clicks").toInt(), 0);
+#else
+    QSKIP("CV operator messages are unavailable in this dialect");
+#endif
+}
+
+void CvOperatorControllerTest::_detectionGroupRequests()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    SharedLinkConfigurationPtr config = std::make_shared<UDPConfiguration>(QStringLiteral("CV test"));
+    TestLink link(config);
+    QVERIFY(link.allocate());
+    CvOperatorController controller;
+    const QStringList groups{"PERSON",     "CAR",        "TRUCK", "BUILDING", "AIRPLANE", "TRAIN",
+                             "MOTORCYCLE", "HELICOPTER", "TANK",  "BOAT",     "SHIP"};
+    QVERIFY(!controller.setDetectionGroups(groups));
+    sendGroupState(link, 1, 0);
+    QVERIFY(controller.detectionGroups().isEmpty());
+    QVERIFY(!controller.setDetectionGroups(groups));
+    sendGroupState(link, 2, 0x8002);
+    QVERIFY(controller.detectionGroups().isEmpty());
+    QVERIFY(!controller.setDetectionGroups(groups));
+    sendState(link, 3, CV_APP_STATE_SEARCH, false, 0, 42, {}, 0, 0, CV_DETECTION_GROUP_CAR);
+    QCOMPARE(controller.detectionGroups(), QStringList({"CAR"}));
+    QVERIFY(!controller.setDetectionGroups(groups));
+
+    quint32 sequence = 4;
+    const auto track = [&](uint16_t mask) {
+        sendState(link, sequence++, CV_APP_STATE_TRACK, true, kFrameId, 42, {}, 0, 0, mask);
+    };
+    track(CV_DETECTION_GROUP_CAR);
+    QVERIFY(!controller.setDetectionGroups({}));
+    QVERIFY(!controller.setDetectionGroups({"CAR"}));
+    QVERIFY(!controller.setDetectionGroups({"CAR", "ALL"}));
+    QVERIFY(!link.takeRequest());
+    for (qsizetype i = 0; i < groups.size(); ++i) {
+        const QStringList selection{groups.at(i)};
+        QVERIFY(controller.setDetectionGroups(selection));
+        const auto request = link.takeRequest();
+        QVERIFY(request && request->request_id);
+        QCOMPARE(request->run_id, kRunId);
+        QCOMPARE(request->target_system, 42);
+        QCOMPARE(request->target_component, 191);
+        QCOMPARE(request->action, CV_OPERATOR_ACTION_SET_DETECTION_GROUPS);
+        QCOMPARE(request->detection_groups, 1U << i);
+        QCOMPARE(request->frame_id, 0);
+        QCOMPARE(request->operation_id, 0);
+        QCOMPARE(request->box_index, 0);
+        for (int j = 0; j < 4; ++j) {
+            QCOMPARE(request->bbox[j], 0);
+        }
+        QVERIFY(!controller.setDetectionGroups(groups));
+        QVERIFY(!link.takeRequest());
+        sendResult(link, request->request_id, CV_OPERATOR_STATUS_COMPLETED);
+        QVERIFY(controller.applyingDetectionGroups());
+        track(request->detection_groups);
+        QVERIFY(!controller.waiting());
+        QCOMPARE(controller.detectionGroups(), selection);
+        QCOMPARE(controller.mode(), CvOperatorController::Track);
+        QCOMPARE(controller.operationId(), kFrameId);
+    }
+    sendState(link, sequence++, CV_APP_STATE_MANUAL, true, kFrameId, 42, {}, 0, 0, CV_DETECTION_GROUP_SHIP);
+    QSignalSpy errors(&controller, &CvOperatorController::detectionGroupsError);
+    for (const auto status : {CV_OPERATOR_STATUS_REJECTED, CV_OPERATOR_STATUS_FAILED}) {
+        QVERIFY(controller.setDetectionGroups(groups));
+        const auto request = link.takeRequest();
+        QVERIFY(request);
+        sendResult(link, request->request_id, status, CV_OPERATOR_REASON_INVALID_STATE);
+        QVERIFY(!controller.waiting());
+        QCOMPARE(errors.size(), 1);
+        QCOMPARE(errors.takeFirst().first().toString(), controller.feedback());
+        QVERIFY(controller.feedback().contains(status == CV_OPERATOR_STATUS_REJECTED ? QStringLiteral("Rejected")
+                                                                                     : QStringLiteral("Failed")));
+        QCOMPARE(controller.detectionGroups(), QStringList({"SHIP"}));
+        QVERIFY(controller.manualSession());
+        QCOMPARE(controller.operationId(), kFrameId);
+    }
+#else
+    QSKIP("CV operator messages are unavailable in this dialect");
+#endif
+}
+
+void CvOperatorControllerTest::_detectionGroupSync()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    SharedLinkConfigurationPtr config = std::make_shared<UDPConfiguration>(QStringLiteral("CV test"));
+    TestLink link(config);
+    QVERIFY(link.allocate());
+    CvOperatorController controller;
+    sendGroupState(link, 0xFFFFFFFE, CV_DETECTION_GROUP_SHIP);
+    QVERIFY(!link.takeRequest());
+    QVERIFY(controller.setDetectionGroups({"CAR"}));
+    const auto request = link.takeRequest();
+    QVERIFY(request);
+    sendResult(link, request->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    sendGroupState(link, 0xFFFFFFFE, CV_DETECTION_GROUP_CAR);
+    sendGroupState(link, 0xFFFFFFFD, CV_DETECTION_GROUP_CAR);
+    QVERIFY(controller.waiting());
+    QCOMPARE(controller.detectionGroups(), QStringList({"SHIP"}));
+    sendGroupState(link, 0, CV_DETECTION_GROUP_CAR);
+    QVERIFY(!controller.waiting());
+    sendGroupState(link, 0xFFFFFFFF, CV_DETECTION_GROUP_SHIP);
+    QCOMPARE(controller.detectionGroups(), QStringList({"CAR"}));
+
+    QVERIFY(controller.setDetectionGroups({"TRAIN"}));
+    const auto interrupted = link.takeRequest();
+    QVERIFY(interrupted);
+    emit link.disconnected();
+    QVERIFY(!controller.waiting() && !controller.online());
+    QVERIFY(controller.detectionGroups().isEmpty());
+    sendGroupState(link, 0, CV_DETECTION_GROUP_CAR);
+    QVERIFY(!controller.online());
+    sendGroupState(link, 1, CV_DETECTION_GROUP_BOAT);
+    sendResult(link, interrupted->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QCOMPARE(controller.detectionGroups(), QStringList({"BOAT"}));
+    QVERIFY(!link.takeRequest());
+
+    QVERIFY(controller.setDetectionGroups({"CAR"}));
+    const auto old = link.takeRequest();
+    QVERIFY(old);
+    sendGroupState(link, 0, CV_DETECTION_GROUP_TRAIN, kRunId + 1);
+    QVERIFY(!controller.waiting());
+    QCOMPARE(controller.runId(), kRunId + 1);
+    sendResult(link, old->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    sendGroupState(link, 2, CV_DETECTION_GROUP_CAR);
+    QCOMPARE(controller.detectionGroups(), QStringList({"TRAIN"}));
+    QVERIFY(!link.takeRequest());
+    sendGroupState(link, 1, 0, kRunId + 1);
+    QVERIFY(controller.detectionGroups().isEmpty());
+    QVERIFY(!controller.setDetectionGroups({"CAR"}));
+#else
+    QSKIP("CV operator messages are unavailable in this dialect");
+#endif
+}
+
+void CvOperatorControllerTest::_detectionGroupTimeout()
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    SharedLinkConfigurationPtr config = std::make_shared<UDPConfiguration>(QStringLiteral("CV test"));
+    TestLink link(config);
+    QVERIFY(link.allocate());
+    CvOperatorController controller;
+    QSignalSpy errors(&controller, &CvOperatorController::detectionGroupsError);
+    quint32 sequence = 0;
+    QTimer heartbeat;
+    connect(&heartbeat, &QTimer::timeout, this, [&] { sendGroupState(link, ++sequence, CV_DETECTION_GROUP_CAR); });
+    heartbeat.start(400);
+    sendGroupState(link, sequence, CV_DETECTION_GROUP_CAR);
+    QVERIFY(controller.setDetectionGroups({"TRUCK", "SHIP"}));
+    const auto first = link.takeRequest();
+    QVERIFY(first);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.waiting(), 4000);
+    const auto retry = link.takeRequest();
+    QVERIFY(retry);
+    QCOMPARE(retry->request_id, first->request_id);
+    QCOMPARE(retry->run_id, first->run_id);
+    QCOMPARE(retry->action, first->action);
+    QCOMPARE(retry->detection_groups, first->detection_groups);
+    QCOMPARE(errors.size(), 1);
+    QVERIFY(controller.feedback().contains(QStringLiteral("outcome unknown")));
+    QCOMPARE(controller.detectionGroups(), QStringList({"CAR"}));
+
+    QVERIFY(controller.setDetectionGroups({"TRUCK", "SHIP"}));
+    const auto next = link.takeRequest();
+    QVERIFY(next && next->request_id != first->request_id);
+    sendResult(link, first->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QVERIFY(controller.waiting());
+    sendResult(link, next->request_id, CV_OPERATOR_STATUS_COMPLETED);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.waiting(), 4000);
+    QVERIFY(!link.takeRequest());
+    QCOMPARE(errors.size(), 2);
+    QVERIFY(controller.feedback().contains(QStringLiteral("not confirmed")));
+    QCOMPARE(controller.detectionGroups(), QStringList({"CAR"}));
+#else
+    QSKIP("CV operator messages are unavailable in this dialect");
+#endif
 }
 
 UT_REGISTER_TEST(CvOperatorControllerTest, TestLabel::Unit)

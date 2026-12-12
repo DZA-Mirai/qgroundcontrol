@@ -10,9 +10,10 @@ QGCButton {
     id: root
     objectName: "cvClassSelector"
 
+    required property CvOperatorController controller
     readonly property list<string> availableGroups: Object.keys(_labels)
-    readonly property list<string> appliedSelection: _selection
-    signal applied(list<string> groups)
+    readonly property list<string> appliedSelection: controller ? controller.detectionGroups : []
+    readonly property bool applying: !!controller && controller.applyingDetectionGroups
 
     readonly property var _labels: ({
         PERSON: qsTr("Person"),
@@ -27,19 +28,13 @@ QGCButton {
         BOAT: qsTr("Boat"),
         SHIP: qsTr("Ship")
     })
-    property list<string> _selection: ["CAR"]
 
-    function setAppliedSelection(groups: list<string>): bool {
-        if (!groups.length || groups.some(group => !availableGroups.includes(group)))
-            return false
-        _selection = availableGroups.filter(group => groups.includes(group))
-        panel.draft = _selection
-        return true
-    }
-
-    text: qsTr("Classes: %1").arg(appliedSelection.length === availableGroups.length ? qsTr("All")
-                                : appliedSelection.length === 1 ? _labels[appliedSelection[0]]
-                                : qsTr("%1 selected").arg(appliedSelection.length))
+    readonly property string _summary: !controller || !controller.online ? qsTr("Offline")
+        : !appliedSelection.length ? qsTr("Unavailable")
+        : appliedSelection.length === availableGroups.length ? qsTr("All")
+        : appliedSelection.length === 1 ? _labels[appliedSelection[0]]
+        : qsTr("%1 selected").arg(appliedSelection.length)
+    text: (applying ? qsTr("Classes: %1 …") : qsTr("Classes: %1")).arg(_summary)
     leftPadding: ScreenTools.defaultFontPixelWidth
     rightPadding: 3 * leftPadding
     heightFactor: 0.3
@@ -56,6 +51,17 @@ QGCButton {
 
     onClicked: panel.open()
     onVisibleChanged: if (!visible) panel.close()
+
+    Connections {
+        target: root.controller
+        function onDetectionGroupsChanged() {
+            if (panel.visible)
+                panel.draft = root.controller.detectionGroups
+        }
+        function onDetectionGroupsError(message) {
+            QGroundControl.showMessageDialog(root, qsTr("Detection classes"), message)
+        }
+    }
 
     QGCPalette { id: panelPalette; colorGroupEnabled: true }
 
@@ -128,13 +134,13 @@ QGCButton {
             objectName: "cvApply"
             anchors.bottom: parent.bottom
             width: parent.width
-            text: qsTr("Apply")
-            enabled: panel.draft.length > 0 && panel.draft.join() !== root.appliedSelection.join()
+            text: root.applying ? qsTr("Applying…") : qsTr("Apply")
+            enabled: !!root.controller && root.controller.remoteControlAllowed && !root.controller.waiting &&
+                     root.appliedSelection.length > 0 && panel.draft.length > 0 &&
+                     panel.draft.join() !== root.appliedSelection.join()
             onClicked: {
-                if (root.setAppliedSelection(panel.draft)) {
-                    root.applied(root.appliedSelection)
+                if (root.controller.setDetectionGroups(panel.draft))
                     panel.close()
-                }
             }
         }
     }

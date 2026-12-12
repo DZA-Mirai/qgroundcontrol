@@ -18,6 +18,7 @@ import QGroundControl.Viewer3D
 Item {
     id: _root
 
+    required property CvOperatorController cvController
     property var    parentToolInsets
     property var    totalToolInsets:        _totalToolInsets
     property var    mapControl
@@ -167,6 +168,7 @@ Item {
     }
 
     CvClassSelector {
+        controller: _root.cvController
         visible: toolStrip.visible
         x: toolStrip.height + height + _toolsMargin <= toolStrip.maxHeight ? toolStrip.x : toolStrip.x + toolStrip.width + _toolsMargin
         y: toolStrip.y + Math.min(toolStrip.height + _toolsMargin, toolStrip.maxHeight - height)

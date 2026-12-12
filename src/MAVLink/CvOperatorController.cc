@@ -18,6 +18,8 @@ namespace {
 constexpr auto kStateTimeoutMs = 1500;
 
 #ifdef MAVLINK_MSG_ID_CV_STATE
+constexpr int kGroupRetryMs = 1000;
+
 static_assert(static_cast<int>(CV_APP_STATE_SEARCH) == CvOperatorController::Search);
 static_assert(static_cast<int>(CV_APP_STATE_TRACK) == CvOperatorController::Track);
 static_assert(static_cast<int>(CV_APP_STATE_MANUAL) == CvOperatorController::Manual);
@@ -26,6 +28,26 @@ static_assert(static_cast<int>(CV_APP_STATE_MANUAL_REFINE) == CvOperatorControll
 static_assert(static_cast<int>(CV_APP_STATE_MANUAL_CATCHUP) == CvOperatorController::Catchup);
 static_assert(static_cast<int>(CV_APP_STATE_MANUAL_FAILED) == CvOperatorController::ManualFailed);
 static_assert(static_cast<int>(CV_APP_STATE_MANUAL_TRACK) == CvOperatorController::ManualTrack);
+
+struct DetectionGroup
+{
+    QLatin1StringView id;
+    uint16_t bit;
+};
+
+constexpr DetectionGroup kDetectionGroups[] = {
+    {QLatin1StringView("PERSON"), CV_DETECTION_GROUP_PERSON},
+    {QLatin1StringView("CAR"), CV_DETECTION_GROUP_CAR},
+    {QLatin1StringView("TRUCK"), CV_DETECTION_GROUP_TRUCK},
+    {QLatin1StringView("BUILDING"), CV_DETECTION_GROUP_BUILDING},
+    {QLatin1StringView("AIRPLANE"), CV_DETECTION_GROUP_AIRPLANE},
+    {QLatin1StringView("TRAIN"), CV_DETECTION_GROUP_TRAIN},
+    {QLatin1StringView("MOTORCYCLE"), CV_DETECTION_GROUP_MOTORCYCLE},
+    {QLatin1StringView("HELICOPTER"), CV_DETECTION_GROUP_HELICOPTER},
+    {QLatin1StringView("TANK"), CV_DETECTION_GROUP_TANK},
+    {QLatin1StringView("BOAT"), CV_DETECTION_GROUP_BOAT},
+    {QLatin1StringView("SHIP"), CV_DETECTION_GROUP_SHIP},
+};
 
 QString reasonText(uint8_t reason)
 {
@@ -84,7 +106,10 @@ CvOperatorController::CvOperatorController(QObject* parent)
     _requestTimer.setSingleShot(true);
     _requestTimer.setTimerType(Qt::PreciseTimer);
     _requestTimer.setInterval(kRequestTimeoutMs);
-    connect(&_requestTimer, &QTimer::timeout, this, [this] { _finish(tr("No reply · outcome unknown")); });
+    connect(&_requestTimer, &QTimer::timeout, this, [this] {
+        _finish(_pending && _pending->completed ? tr("Request completed · classes not confirmed")
+                                                : tr("No reply · outcome unknown"));
+    });
 
 #ifdef MAVLINK_MSG_ID_CV_STATE
     if (qEnvironmentVariableIntValue("QGC_CV_OPERATOR_DEMO") == 1) {
@@ -236,7 +261,48 @@ bool CvOperatorController::confirmLive(VideoFrameIdentity identity, const QRect&
     return false;
 }
 
-bool CvOperatorController::_send(uint8_t action, quint64 operationId, quint64 frameId, const QRect& box, uint8_t index)
+QStringList CvOperatorController::detectionGroups() const
+{
+    QStringList groups;
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    uint16_t remaining = _detectionGroups;
+    for (const auto& [id, bit] : kDetectionGroups) {
+        if (remaining & bit) {
+            groups.append(id.toString());
+            remaining &= ~bit;
+        }
+    }
+    // Never present a partial selection from an incompatible peer.
+    if (remaining) {
+        return {};
+    }
+#endif
+    return groups;
+}
+
+bool CvOperatorController::setDetectionGroups(const QStringList& groups)
+{
+#ifdef MAVLINK_MSG_ID_CV_STATE
+    if (!remoteControlAllowed() || waiting() || detectionGroups().isEmpty() || groups.isEmpty()) {
+        return false;
+    }
+    uint16_t mask = 0;
+    for (const auto& group : groups) {
+        const auto* entry = std::ranges::find(kDetectionGroups, group, &DetectionGroup::id);
+        if (entry == std::end(kDetectionGroups)) {
+            return false;
+        }
+        mask |= entry->bit;
+    }
+    return mask != _detectionGroups && _send(CV_OPERATOR_ACTION_SET_DETECTION_GROUPS, 0, 0, {}, 0, mask);
+#else
+    Q_UNUSED(groups)
+    return false;
+#endif
+}
+
+bool CvOperatorController::_send(uint8_t action, quint64 operationId, quint64 frameId, const QRect& box, uint8_t index,
+                                 uint16_t groupMask)
 {
 #ifdef MAVLINK_MSG_ID_CV_STATE
     if (!_source || !_link || !_link->isConnected() || !_link->mavlinkChannelIsSet()) {
@@ -257,12 +323,22 @@ bool CvOperatorController::_send(uint8_t action, quint64 operationId, quint64 fr
     mavlink_message_t message{};
     mavlink_msg_cv_operator_request_pack_chan(sender, MAVLinkProtocol::getComponentId(), _link->mavlinkChannel(),
                                               &message, _runId, requestId, action, _source->first, _source->second,
-                                              frameId, operationId, bbox.data(), index);
-    _pending = Pending{_runId, requestId, action};
+                                              frameId, operationId, bbox.data(), index, groupMask);
+    _pending = Pending{_runId, requestId, action, groupMask};
     _setFeedback(tr("Waiting for CV reply"));
     _requestTimer.start();
     qCDebug(CvOperatorLog) << "Sent CV operator request" << requestId << action << _runId << frameId;
     _link->sendMessageThreadSafe(message);
+    if (groupMask) {
+        // One retry in the original timeout window. Keep the same request ID and payload.
+        QTimer::singleShot(kGroupRetryMs, this, [this, requestId, message]() mutable {
+            if (_pending && _pending->requestId == requestId && !_pending->completed && !_pending->accepted &&
+                remoteControlAllowed() && !detectionGroups().isEmpty() && _link && _link->isConnected() &&
+                _link->mavlinkChannelIsSet()) {
+                _link->sendMessageThreadSafe(message);
+            }
+        });
+    }
     emit requestChanged();
     return true;
 #else
@@ -271,6 +347,7 @@ bool CvOperatorController::_send(uint8_t action, quint64 operationId, quint64 fr
     Q_UNUSED(frameId)
     Q_UNUSED(box)
     Q_UNUSED(index)
+    Q_UNUSED(groupMask)
     return false;
 #endif
 }
@@ -317,6 +394,7 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
             _destroyed = connect(link, &QObject::destroyed, this, &CvOperatorController::_offline);
         }
         const QSize size(state.source_width, state.source_height);
+        const bool groupsChanged = _runId != state.run_id || _detectionGroups != state.detection_groups;
         const bool phaseChanged =
             _runId != state.run_id || int(_mode) != state.state || _operationId != state.operation_id;
         const bool reasonChanged = _stateReason != state.reason;
@@ -325,6 +403,7 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
         _hasState = true;
         _runId = state.run_id;
         _stateSeq = state.state_seq;
+        _detectionGroups = state.detection_groups;
         _mode = static_cast<Mode>(state.state);
         _remoteAllowed = state.remote_control_allowed;
         _operationId = state.operation_id;
@@ -332,6 +411,12 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
         _stateReason = state.reason;
         _drawDeadline = Clock::now() + std::chrono::milliseconds(state.remaining_ms);
         _stateTimer.start();
+        if (groupsChanged) {
+            emit detectionGroupsChanged();
+        }
+        if (_pending && _pending->completed && _pending->detectionGroups == _detectionGroups) {
+            _finish(tr("Request completed"), true);
+        }
         // A periodic snapshot with the same reason must not replace a newer request outcome.
         if (!wasWaiting && (reasonChanged || phaseChanged) && (state.reason || _feedbackFromState)) {
             _setFeedback(state.reason ? reasonText(state.reason) : QString(), state.reason != 0);
@@ -341,8 +426,9 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
                                     << "operation" << _operationId;
             emit stateChanged();
         }
-    } else if (message.msgid == MAVLINK_MSG_ID_CV_OPERATOR_RESULT && message.len <= MAVLINK_MSG_ID_CV_OPERATOR_RESULT_LEN &&
-               online() && _link == link && _pending) {
+    } else if (message.msgid == MAVLINK_MSG_ID_CV_OPERATOR_RESULT &&
+               message.len <= MAVLINK_MSG_ID_CV_OPERATOR_RESULT_LEN && online() && _link == link && _pending &&
+               !_pending->completed) {
         mavlink_cv_operator_result_t result{};
         mavlink_msg_cv_operator_result_decode(&message, &result);
         if (result.target_system != MAVLinkProtocol::instance()->getSystemId() ||
@@ -359,13 +445,23 @@ void CvOperatorController::_receive(LinkInterface* link, const mavlink_message_t
                 emit requestChanged();
                 break;
             case CV_OPERATOR_STATUS_COMPLETED:
+                // The result carries no group mask. A matching snapshot can arrive before or after it.
+                if (applyingDetectionGroups() && _pending->detectionGroups != _detectionGroups) {
+                    _pending->completed = true;
+                    _setFeedback(tr("Waiting for CV classes"));
+                    break;
+                }
                 _finish(tr("Request completed"), true);
                 break;
             case CV_OPERATOR_STATUS_REJECTED:
-                _finish(tr("Rejected · %1").arg(reasonText(result.reason)));
+                _finish(applyingDetectionGroups() && result.reason == CV_OPERATOR_REASON_INVALID_STATE
+                            ? tr("Rejected · detector unavailable")
+                            : tr("Rejected · %1").arg(reasonText(result.reason)));
                 break;
             case CV_OPERATOR_STATUS_FAILED:
-                _finish(tr("Failed · %1").arg(reasonText(result.reason)));
+                _finish(applyingDetectionGroups() && result.reason == CV_OPERATOR_REASON_INVALID_STATE
+                            ? tr("Failed to apply detection classes")
+                            : tr("Failed · %1").arg(reasonText(result.reason)));
                 break;
             default:
                 break;
@@ -389,6 +485,7 @@ void CvOperatorController::_setFeedback(const QString& feedback, bool fromState)
 void CvOperatorController::_finish(const QString& feedback, bool completed)
 {
     const bool hadRequest = waiting();
+    const bool groupError = applyingDetectionGroups() && !completed;
     _requestTimer.stop();
     _pending.reset();
     _setFeedback(feedback);
@@ -396,11 +493,16 @@ void CvOperatorController::_finish(const QString& feedback, bool completed)
     if (hadRequest) {
         emit requestFinished(completed);
     }
+    if (groupError) {
+        emit detectionGroupsError(feedback);
+    }
 }
 
 void CvOperatorController::_offline()
 {
     _stateTimer.stop();
+    _detectionGroups = 0;
+    emit detectionGroupsChanged();
     _prepared.reset();
     _ambiguousSelection = false;
     if (waiting()) {

@@ -1,4 +1,5 @@
 <?xml version="1.0"?>
+<!-- QGroundControl contributors, Apache-2.0. Modified for CV detection groups. See jetson_cv.generated NOTICE.txt. -->
 <mavlink>
   <include>all.xml</include>
   <enums>
@@ -12,6 +13,19 @@
       <entry value="6" name="CV_APP_STATE_MANUAL_FAILED"><description>Manual processing failed; retry or return to search.</description></entry>
       <entry value="7" name="CV_APP_STATE_MANUAL_TRACK"><description>Single-target tracking started by manual selection.</description></entry>
     </enum>
+    <enum name="CV_DETECTION_GROUP" bitmask="true">
+      <entry value="1" name="CV_DETECTION_GROUP_PERSON"/>
+      <entry value="2" name="CV_DETECTION_GROUP_CAR"/>
+      <entry value="4" name="CV_DETECTION_GROUP_TRUCK"/>
+      <entry value="8" name="CV_DETECTION_GROUP_BUILDING"/>
+      <entry value="16" name="CV_DETECTION_GROUP_AIRPLANE"/>
+      <entry value="32" name="CV_DETECTION_GROUP_TRAIN"/>
+      <entry value="64" name="CV_DETECTION_GROUP_MOTORCYCLE"/>
+      <entry value="128" name="CV_DETECTION_GROUP_HELICOPTER"/>
+      <entry value="256" name="CV_DETECTION_GROUP_TANK"/>
+      <entry value="512" name="CV_DETECTION_GROUP_BOAT"/>
+      <entry value="1024" name="CV_DETECTION_GROUP_SHIP"/>
+    </enum>
     <enum name="CV_OPERATOR_ACTION">
       <entry value="1" name="CV_OPERATOR_ACTION_SELECT_SEARCH"><description>Select an exact published overview box.</description></entry>
       <entry value="2" name="CV_OPERATOR_ACTION_STOP_TRACK"><description>Stop the indicated tracking operation.</description></entry>
@@ -21,6 +35,7 @@
       <entry value="6" name="CV_OPERATOR_ACTION_CONFIRM_LIVE"><description>Start replay on the exact live frame and refined rectangle.</description></entry>
       <entry value="7" name="CV_OPERATOR_ACTION_CANCEL_MANUAL"><description>Start another attempt in the same manual session.</description></entry>
       <entry value="8" name="CV_OPERATOR_ACTION_EXIT_MANUAL"><description>End the manual session and resume search.</description></entry>
+      <entry value="9" name="CV_OPERATOR_ACTION_SET_DETECTION_GROUPS"><description>Apply the requested set of detection groups.</description></entry>
     </enum>
     <enum name="CV_OPERATOR_STATUS">
       <entry value="0" name="CV_OPERATOR_STATUS_ACCEPTED"><description>Operation started and a terminal result will follow.</description></entry>
@@ -74,6 +89,7 @@
       <field type="uint16_t" name="source_width" units="pix">Full source width, or zero before capture.</field>
       <field type="uint16_t" name="source_height" units="pix">Full source height, or zero before capture.</field>
       <field type="uint8_t" name="reason" enum="CV_OPERATOR_REASON">Reason for an automatic failure or expiry, otherwise zero.</field>
+      <field type="uint16_t" name="detection_groups" enum="CV_DETECTION_GROUP">Currently applied detection groups.</field>
     </message>
     <message id="65305" name="CV_OPERATOR_REQUEST">
       <description>Addressed request for an operator action in the current CV run.</description>
@@ -87,6 +103,7 @@
       <field type="uint64_t" name="operation_id">Active operation from CV_STATE for STOP_TRACK and actions within MANUAL.</field>
       <field type="uint16_t[4]" name="bbox">Half-open xyxy box in full source pixels for SELECT_SEARCH, SAVE_TEMPLATE or CONFIRM_LIVE.</field>
       <field type="uint8_t" name="box_index">SELECT_SEARCH: index in the transmitted list of boxes.</field>
+      <field type="uint16_t" name="detection_groups" enum="CV_DETECTION_GROUP">Bitmask of selected detection groups for SET_DETECTION_GROUPS.</field>
     </message>
     <message id="65306" name="CV_OPERATOR_RESULT">
       <description>Addressed progress or terminal result of an operator request.</description>

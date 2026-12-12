@@ -8,6 +8,9 @@ class CvOperatorControllerTest : public UnitTest
 
 private slots:
     void _classSelection();
+    void _detectionGroupRequests();
+    void _detectionGroupSync();
+    void _detectionGroupTimeout();
     void _stateWithoutVideo();
     void _requestWireAndOutcomes();
     void _feedbackPresentation();
