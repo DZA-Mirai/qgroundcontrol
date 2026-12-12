@@ -6,6 +6,7 @@
 #include <QtQuick/QQuickItem>
 #include <QtTest/QTest>
 
+#include "ColoredSvgImageProvider.h"
 #include "CvManualEditor.h"
 #include "CvOperatorController.h"
 #include "CvVideoOverlay.h"
@@ -698,6 +699,116 @@ void CvOperatorControllerTest::_zonePresentation()
 #else
     QSKIP("CV search zone messages are unavailable in this dialect");
 #endif
+}
+
+void CvOperatorControllerTest::_classSelection()
+{
+    QQuickWindow window;
+    QQmlEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/qml"));
+    engine.addImageProvider(QLatin1String(ColoredSvgImageProvider::ProviderId), new ColoredSvgImageProvider());
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QtQuick
+        import QGroundControl.FlyView
+        MouseArea {
+            id: surface
+            width: 640
+            height: 800
+            property int clicks: 0
+            property list<string> received
+            onClicked: ++clicks
+            CvClassSelector {
+                id: selector
+                onApplied: groups => surface.received = groups
+            }
+            function updateSelection() {
+                selector.setAppliedSelection(["SHIP"])
+                selector.setAppliedSelection([])
+                selector.setAppliedSelection(["ALL"])
+            }
+        }
+    )",
+                      QUrl());
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    const QScopedPointer<QQuickItem> view(qobject_cast<QQuickItem*>(component.create()));
+    QVERIFY2(view, qPrintable(component.errorString()));
+    view->setParentItem(window.contentItem());
+    window.resize(640, 800);
+    window.show();
+    QTRY_VERIFY(window.isExposed());
+
+    auto* const button = view->findChild<QQuickItem*>(QStringLiteral("cvClassSelector"));
+    auto* const panel = view->findChild<QObject*>(QStringLiteral("cvClassPanel"));
+    QVERIFY(button && panel);
+    const auto click = [&window](QQuickItem* item) {
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                          item->mapToScene(item->boundingRect().center()).toPoint());
+    };
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Car"));
+    click(button);
+    QTRY_VERIFY(panel->property("opened").toBool());
+    auto* const all = view->findChild<QQuickItem*>(QStringLiteral("cvAll"));
+    auto* const apply = view->findChild<QQuickItem*>(QStringLiteral("cvApply"));
+    QVERIFY(all && apply);
+    const auto groupBox = [all](const QString& name) -> QQuickItem* {
+        for (auto* item : all->parentItem()->childItems()) {
+            if (item->objectName() == name) {
+                return item;
+            }
+        }
+        return nullptr;
+    };
+    auto* const person = groupBox(QStringLiteral("cvGroupPERSON"));
+    auto* const car = groupBox(QStringLiteral("cvGroupCAR"));
+    QVERIFY(person && car);
+    QTRY_VERIFY(person->y() >= all->height() && all->width() > 0);
+    QVERIFY(car->property("checked").toBool());
+    QVERIFY(!apply->isEnabled());
+    click(all);
+    QVERIFY(all->property("checked").toBool());
+    QCOMPARE(panel->property("draft").toStringList().size(), 11);
+    click(person);
+    QVERIFY(!all->property("checked").toBool());
+    click(person);
+    QVERIFY(all->property("checked").toBool());
+    click(all);
+    QVERIFY(!apply->isEnabled());
+    QVERIFY(panel->property("draft").toStringList().isEmpty());
+    click(person);
+    click(car);
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Car"));
+    QVERIFY(apply->isEnabled());
+    click(apply);
+    QTRY_VERIFY(!panel->property("visible").toBool());
+    QCOMPARE(view->property("received").toStringList(), QStringList({"PERSON", "CAR"}));
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: 2 selected"));
+    click(button);
+    QTRY_VERIFY(panel->property("opened").toBool());
+    QVERIFY(person->property("checked").toBool() && car->property("checked").toBool());
+    click(car);
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(600, 750));
+    QTRY_VERIFY(!panel->property("visible").toBool());
+    click(button);
+    QTRY_VERIFY(panel->property("opened").toBool());
+    QVERIFY(car->property("checked").toBool());
+    click(car);
+    click(apply);
+    QTRY_VERIFY(!panel->property("visible").toBool());
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Person"));
+    QVERIFY(QMetaObject::invokeMethod(view.data(), "updateSelection"));
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: Ship"));
+    QCOMPARE(view->property("received").toStringList(), QStringList({"PERSON"}));
+    click(button);
+    QTRY_VERIFY(panel->property("opened").toBool());
+    auto* const ship = groupBox(QStringLiteral("cvGroupSHIP"));
+    QVERIFY(ship && ship->property("checked").toBool());
+    click(all);
+    click(apply);
+    QTRY_VERIFY(!panel->property("visible").toBool());
+    QCOMPARE(button->property("text").toString(), QStringLiteral("Classes: All"));
+    QCOMPARE(view->property("received").toStringList(), button->property("availableGroups").toStringList());
+    QCOMPARE(view->property("clicks").toInt(), 0);
 }
 
 UT_REGISTER_TEST(CvOperatorControllerTest, TestLabel::Unit)

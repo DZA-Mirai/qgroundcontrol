@@ -166,6 +166,13 @@ Item {
         property real leftEdgeCenterInset:  leftEdgeTopInset
     }
 
+    CvClassSelector {
+        visible: toolStrip.visible
+        x: toolStrip.height + height + _toolsMargin <= toolStrip.maxHeight ? toolStrip.x : toolStrip.x + toolStrip.width + _toolsMargin
+        y: toolStrip.y + Math.min(toolStrip.height + _toolsMargin, toolStrip.maxHeight - height)
+        z: QGroundControl.zOrderWidgets
+    }
+
     VehicleWarnings {
         anchors.centerIn:   parent
         z:                  QGroundControl.zOrderTopMost

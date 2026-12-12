@@ -7,6 +7,7 @@ class CvOperatorControllerTest : public UnitTest
     Q_OBJECT
 
 private slots:
+    void _classSelection();
     void _stateWithoutVideo();
     void _requestWireAndOutcomes();
     void _feedbackPresentation();

@@ -21,6 +21,7 @@ qt_add_qml_module(FlyViewModule
     RESOURCE_PREFIX /qml
     QML_FILES
         CustomGuidedActionsController.qml
+        CvClassSelector.qml
         CvOperatorDemo.qml
         CvRegionEditor.qml
         DefaultChecklist.qml

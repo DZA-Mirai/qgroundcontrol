@@ -16,6 +16,9 @@
 # Local Codex prompts
 /prompts/
 
+# Local patches history
+/patches/
+
 # VS Code - track .default files, ignore personal overrides
 .vscode/*
 !.vscode/extensions.json
